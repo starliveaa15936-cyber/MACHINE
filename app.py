@@ -2028,8 +2028,17 @@ async def get_volume_profile(symbol: str = Query("BTCUSDT"), interval: str = Que
     vp_data = calculate_rolling_vp(df_candles)
 
     candles_out = []
+    ema_lines = {"ema20": [], "ema50": [], "ema200": []}
     if not df_candles.empty:
         candles_out = df_candles.rename(columns={"timestamp": "time"}).to_dict(orient="records")
+        ts_arr = df_candles["timestamp"].astype(int).values
+        close_s = df_candles["close"]
+        e20 = calculate_ema(close_s, 20).values
+        e50 = calculate_ema(close_s, 50).values
+        e200 = calculate_ema(close_s, min(200, max(1, len(close_s) - 1))).values
+        ema_lines["ema20"] = [{"time": int(t), "value": round_price(v)} for t, v in zip(ts_arr, e20) if not np.isnan(v)]
+        ema_lines["ema50"] = [{"time": int(t), "value": round_price(v)} for t, v in zip(ts_arr, e50) if not np.isnan(v)]
+        ema_lines["ema200"] = [{"time": int(t), "value": round_price(v)} for t, v in zip(ts_arr, e200) if not np.isnan(v)]
 
     multi_vp = {
         "15":  calculate_rolling_vp(df_15m),
@@ -2129,6 +2138,7 @@ async def get_volume_profile(symbol: str = Query("BTCUSDT"), interval: str = Que
         "vp": vp_data,
         "fvg_list": detect_fvg_gaps(df_candles, max_gaps=6),
         "candles": candles_out,
+        "ema_lines": ema_lines,
         "multi_vp": multi_vp,
         "rsi_divergence": rsi_div,
         "vp_interaction": final_interact,
@@ -2196,6 +2206,25 @@ async def run_backtest_api(symbol: str = Query("BTCUSDT"), days: int = Query(90)
     total_loss_r = abs(sum(s.get("pnl_r", 0.0) for s in evaluated_signals if s.get("pnl_r", 0.0) < 0))
     profit_factor = round(total_win_r / total_loss_r, 2) if total_loss_r > 0 else (999.0 if total_win_r > 0 else 0.0)
 
+    # 計算權益曲線 (Equity Curve) 與最大回撤 (Max Drawdown R)
+    equity_curve = []
+    cum_r = 0.0
+    peak_r = 0.0
+    max_dd_r = 0.0
+    for s in evaluated_signals:
+        pnl = float(s.get("pnl_r", 0.0))
+        cum_r = round(cum_r + pnl, 2)
+        if cum_r > peak_r:
+            peak_r = cum_r
+        dd = round(peak_r - cum_r, 2)
+        if dd > max_dd_r:
+            max_dd_r = dd
+        equity_curve.append({
+            "time": int(s.get("exit_time") or s.get("time") or 0),
+            "value": cum_r,
+            "trade_pnl": pnl
+        })
+
     # 改動 5：計算訊號分數分布作為調參依據
     bt_scores = [s["score"] for s in evaluated_signals] if evaluated_signals else []
     score_avg = round(sum(bt_scores) / len(bt_scores), 1) if bt_scores else 50.0
@@ -2218,8 +2247,10 @@ async def run_backtest_api(symbol: str = Query("BTCUSDT"), days: int = Query(90)
         "short_wins": short_wins,
         "short_win_rate": short_win_rate,
         "net_pnl_r": round(total_pnl_r, 2),
+        "max_drawdown_r": round(max_dd_r, 2),
         "profit_factor": profit_factor,
         "score_avg": score_avg,
+        "equity_curve": equity_curve,
         "signals": evaluated_signals,
         # 改動 5：誠實告知回測與實盤的分數模式差異
         "note": "⚠️ 回測訊號使用 80% 權重模式（不含即時 Coinglass OI/FR/CVD 衍生品數據）。實盤採用 100% 完整權重，分數可能比回測高 5~15 分，勝率/信心電池分數請以實盤為準。",
