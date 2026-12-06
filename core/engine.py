@@ -68,27 +68,29 @@ def evaluate_trading_state(
 
     ema20_cur = ema_current.get("ema20", c_last)
     ema50_cur = ema_current.get("ema50", c_last)
-    ema_spread_pct = abs(c_last - ema50_cur) / max(1e-8, ema50_cur)
+    atr_s_init = calculate_atr(df_candles, 14)
+    atr_val = float(atr_s_init.iloc[-1]) if (not atr_s_init.empty and not pd.isna(atr_s_init.iloc[-1])) else (c_last * 0.012)
 
-    near_val = abs(c_last - vp_data.get("val", 0)) < (c_last * 0.015) if vp_data.get("val", 0) > 0 else False
-    near_poc = abs(c_last - vp_data.get("poc", 0)) < (c_last * 0.015) if vp_data.get("poc", 0) > 0 else False
+    near_val = abs(c_last - vp_data.get("val", 0)) < (1.2 * atr_val) if vp_data.get("val", 0) > 0 else False
+    near_vah = abs(c_last - vp_data.get("vah", 0)) < (1.2 * atr_val) if vp_data.get("vah", 0) > 0 else False
+    near_poc = abs(c_last - vp_data.get("poc", 0)) < (1.2 * atr_val) if vp_data.get("poc", 0) > 0 else False
 
     is_gold_bull_burst = is_engulfing_bull and (c_last >= ema20_cur or near_val or near_poc)
-    is_gold_bear_burst = is_engulfing_bear and (c_last <= ema20_cur or near_val or near_poc)
+    is_gold_bear_burst = is_engulfing_bear and (c_last <= ema20_cur or near_vah or near_poc)
 
     vol_baseline = df_candles["volume"].iloc[-20:-3].mean() if len(df_candles) >= 20 and "volume" in df_candles.columns else 0.0
     vol_recent = df_candles["volume"].iloc[-3:].mean() if len(df_candles) >= 3 and "volume" in df_candles.columns else 0.0
     is_vol_confirmed = (vol_recent > vol_baseline * 1.3) if (vol_baseline > 0) else True
 
-    # 🎯 修復 1：大週期已同向時，爆量吞沒是「順勢突破/破位」而非逆勢反轉，避免被 REVERSAL_QUALITY_GUARD 誤殺
+    # 大週期已同向時，爆量吞沒歸類為順勢突破/破位，非逆勢反轉
     is_htf_bear = (ema_4h.get("score", 0) < 0) and (ema_daily.get("score", 0) < 0)
     is_htf_bull = (ema_4h.get("score", 0) > 0) and (ema_daily.get("score", 0) > 0)
 
     is_bull_reversal = (not is_htf_bull) and ((has_bull_div and vp_interact.get("score", 0) >= 12 and is_vol_confirmed) or is_gold_bull_burst)
     is_bear_reversal = (not is_htf_bear) and ((has_bear_div and vp_interact.get("score", 0) <= -12 and is_vol_confirmed) or is_gold_bear_burst)
 
-    # 核心一：前置市場狀態分流 (Regime Switching)
-    is_trend_regime = (adx_val >= 22.0) or (ema_spread_pct > 0.012)
+    # 核心一：前置市場狀態分流 (按 ATR 標準化，對 BTC/ETH/SOL 尺度完全公平)
+    is_trend_regime = (adx_val >= 22.0) or (abs(c_last - ema50_cur) > 2.2 * atr_val)
 
     if is_trend_regime:
         ema_raw = ema_daily.get("score", 0) * 0.50 + ema_4h.get("score", 0) * 0.30 + ema_current.get("score", 0) * 0.20
@@ -195,17 +197,13 @@ def evaluate_trading_state(
     if action == "SELL_SHORT" and is_bear_reversal and is_htf_bull and total_score > 15:
         action, mode, total_score = "HOLD", "HTF_MACRO_GUARD (雙大週期多頭，反轉空需<=15)", max(39, total_score)
 
-    # 2. EMA20 均線對齊防護
+    # 2. EMA20 均線對齊防護 (100% 多空對稱)
     c_val = c_last
     ema20_val = ema_current.get("ema20", c_val)
 
     if action == "BUY_LONG" and not is_bull_reversal and c_val < ema20_val:
         action, mode, total_score = "HOLD", "EMA_ALIGN_GUARD (價在EMA20下方)", min(61, total_score)
-
-    if action == "BUY_LONG" and is_bull_reversal and ((ema_4h.get("score", 0) < 0) or (ema_daily.get("score", 0) < 0)) and total_score < 80:
-        action, mode, total_score = "HOLD", "HTF_MACRO_GUARD (大週期空頭壓制，反轉多需>=80)", min(61, total_score)
-
-    if action == "SELL_SHORT" and not is_bear_reversal and c_val > ema20_val:
+    elif action == "SELL_SHORT" and not is_bear_reversal and c_val > ema20_val:
         action, mode, total_score = "HOLD", "EMA_ALIGN_GUARD (價在EMA20上方)", max(39, total_score)
 
     # 3. 修復 2：VP 結構支撐/壓力收復防護 (僅在實際觸發反向 VP 彈升/拒絕時攔截，不再於半路起跌段鎖死)
@@ -231,9 +229,7 @@ def evaluate_trading_state(
     elif action == "BUY_LONG" and rsi_val >= rsi_high_th:
         action, mode, total_score = "HOLD", f"RSI_OVERBOUGHT_GUARD (RSI>={int(rsi_high_th)}極端超買)", min(61, total_score)
 
-    # 5. 過度偏離均線防護 (對稱多空 2.5 ATR)
-    atr_s = calculate_atr(df_candles, 14)
-    atr_val = float(atr_s.iloc[-1]) if (not atr_s.empty and not pd.isna(atr_s.iloc[-1])) else (c_val * 0.015)
+    # 5. 過度偏離均線防護 (對稱多空 2.5 ATR，直接使用已算好的 atr_val)
     if action == "SELL_SHORT" and (ema20_val - c_val) > (2.5 * atr_val):
         action, mode, total_score = "HOLD", "OVEREXTENDED_DROP_GUARD (過度偏離EMA20)", max(39, total_score)
     elif action == "BUY_LONG" and (c_val - ema20_val) > (2.5 * atr_val):

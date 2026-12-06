@@ -964,6 +964,10 @@
                             <span style="color:var(--amber);">EMA50: <b id="leg-ema50">--</b></span>
                             <span style="color:var(--purple);">EMA200: <b id="leg-ema200">--</b></span>
                         </div>
+                        <div id="focused-trade-pill" style="display:none; position:absolute; top:8px; right:76px; z-index:12; align-items:center; gap:8px; background:rgba(18,22,28,0.92); border:1px solid var(--border-strong); padding:4px 10px; border-radius:999px; font-size:11.5px; font-family:var(--font-mono); backdrop-filter:blur(6px);">
+                            <span id="focused-trade-text">--</span>
+                            <button onclick="clearFocusedSignal()" style="background:transparent; border:none; color:var(--text-secondary); cursor:pointer; font-size:12px; padding:0 2px;" title="清除聚焦區間盒">✕</button>
+                        </div>
                     </div>
                 </div>
 
@@ -990,6 +994,7 @@
                                 <option value="30">30D</option>
                                 <option value="90" selected>90D</option>
                                 <option value="180">180D</option>
+                                <option value="365">365D</option>
                             </select>
                             <span style="font-size:11px; color:var(--text-muted);">多/空門檻</span>
                             <input type="number" class="ctrl-input" id="bt-long-th" value="72" min="55" max="95" title="做多門檻">
@@ -1398,6 +1403,9 @@
         let overlays = { ema: true, vp: true, fvg: true, signals: true };
         let cachedData = null;
         let cachedHistoricalSignals = [];
+        let cachedBacktestSignals = [];
+        let pinnedSignal = null;
+        let hoveredSignal = null;
         let globalCandleTimes = new Set();
         let isUserHoveringCard = false, userHoverTimeout = null;
         let currentFetchController = null;
@@ -1709,7 +1717,12 @@
 
                 if (events.length === 0) {
                     tip.style.display = 'none';
+                    if (hoveredSignal) { hoveredSignal = null; requestAnimationFrame(drawVpHistogram); }
                     return;
+                }
+                if (!pinnedSignal && hoveredSignal !== events[0].sig) {
+                    hoveredSignal = events[0].sig;
+                    requestAnimationFrame(drawVpHistogram);
                 }
 
                 let html = "";
@@ -1776,13 +1789,49 @@
             });
         }
 
-        function jumpToSignalTime(ts) {
+        function jumpToSignalTime(ts, sigObj = null) {
             if (!chart || !ts) return;
+            if (sigObj) {
+                pinnedSignal = sigObj;
+                updateEntryReasonCard(sigObj);
+                updateFocusedTradePill();
+            }
             const sec = { "15": 900, "60": 3600, "240": 14400, "D": 86400, "W": 604800 }[currentInterval] || 3600;
+            const endTs = sigObj && sigObj.exit_time ? Math.max(Number(sigObj.exit_time), Number(ts)) : Number(ts);
             try {
-                chart.timeScale().setVisibleRange({ from: Number(ts) - sec * 35, to: Number(ts) + sec * 35 });
-                showToast("已定位至該筆交易 K 線");
+                chart.timeScale().setVisibleRange({ from: Number(ts) - sec * 20, to: endTs + sec * 25 });
+                requestAnimationFrame(drawVpHistogram);
+                showToast("已定位並標示該筆交易風報比區間");
             } catch (e) {}
+        }
+
+        function focusSignalByIndex(source, idx) {
+            const list = source === 'bt' ? cachedBacktestSignals : cachedHistoricalSignals;
+            const sig = list[idx];
+            if (sig) jumpToSignalTime(sig.time, sig);
+        }
+
+        function clearFocusedSignal() {
+            pinnedSignal = null;
+            hoveredSignal = null;
+            updateFocusedTradePill();
+            requestAnimationFrame(drawVpHistogram);
+        }
+
+        function updateFocusedTradePill() {
+            const pill = document.getElementById("focused-trade-pill");
+            const txt = document.getElementById("focused-trade-text");
+            if (!pill || !txt) return;
+            if (!pinnedSignal) {
+                pill.style.display = "none";
+                return;
+            }
+            const s = pinnedSignal;
+            const isLong = s.type === "long";
+            const r = s.pnl_r || 0;
+            const rStr = `${r >= 0 ? '+' : ''}${r}R`;
+            txt.innerHTML = `<span class="${isLong ? 'text-bull' : 'text-bear'}">${isLong ? 'LONG' : 'SHORT'}</span> · $${fmtPrice(s.price)} · <b class="${r >= 0 ? 'text-bull' : 'text-bear'}">${s.exit_type || 'HOLD'} ${rStr}</b>`;
+            pill.style.display = "flex";
         }
 
         // ===== Binance Live WebSocket =====
@@ -1998,6 +2047,7 @@
         function renderChartMarkers(signalList) {
             if (!candleSeries) return;
             if (!signalList || signalList.length === 0) { candleSeries.setMarkers([]); return; }
+            // 🎯 極簡清爽原則：圖表上僅顯示無文字小箭頭標示進場點，出場與 TP/SL 改由點擊/懸停單筆交易的風報比區間盒動態呈現
             const markers = [];
             signalList.forEach(sig => {
                 const t = Math.floor(Number(sig.time || 0));
@@ -2008,21 +2058,9 @@
                         position: isLong ? 'belowBar' : 'aboveBar',
                         color: isLong ? '#0ECB81' : '#F6465D',
                         shape: isLong ? 'arrowUp' : 'arrowDown',
-                        size: 1,
-                        text: `${isLong ? 'L' : 'S'}${sig.score || ''}`
+                        size: 0.9,
+                        text: ''
                     });
-                }
-                if (sig.exit_time && sig.exit_type) {
-                    const et = Math.floor(Number(sig.exit_time));
-                    if (globalCandleTimes.has(et)) {
-                        const pnlVal = `${(sig.pnl_r || 0) >= 0 ? '+' : ''}${sig.pnl_r || 0}R`;
-                        const pos = sig.type === 'long' ? 'aboveBar' : 'belowBar';
-                        if (sig.exit_type === 'TP2') markers.push({ time: et, position: pos, color: '#0ECB81', shape: 'circle', size: 0.6, text: `TP2 ${pnlVal}` });
-                        else if (sig.exit_type === 'BE') markers.push({ time: et, position: pos, color: '#38BDF8', shape: 'circle', size: 0.6, text: `BE ${pnlVal}` });
-                        else if (sig.exit_type === 'SL') markers.push({ time: et, position: pos, color: '#F6465D', shape: 'circle', size: 0.6, text: `SL ${pnlVal}` });
-                        else if (sig.exit_type === 'AI_EXIT') markers.push({ time: et, position: pos, color: (sig.pnl_r || 0) >= 0 ? '#0ECB81' : '#F6465D', shape: 'circle', size: 0.6, text: `AI ${pnlVal}` });
-                        else if (sig.exit_type === 'DECAY') markers.push({ time: et, position: pos, color: '#848E9C', shape: 'circle', size: 0.5, text: `EXP ${pnlVal}` });
-                    }
                 }
             });
             markers.sort((a, b) => a.time - b.time);
@@ -2264,10 +2302,11 @@
                 body.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:24px;">目前圖表區間內無開倉訊號</td></tr>`;
                 return;
             }
-            body.innerHTML = [...signals].reverse().map(sig => {
+            body.innerHTML = [...signals].reverse().map((sig, revIdx) => {
+                const origIdx = signals.length - 1 - revIdx;
                 const isLong = sig.type === 'long';
                 const dt = new Date(sig.time * 1000).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-                return `<tr class="clickable-row" onclick="jumpToSignalTime(${sig.time})">
+                return `<tr class="clickable-row" onclick="focusSignalByIndex('live', ${origIdx})">
                     <td><span class="tag ${isLong ? 'tag-bull' : 'tag-bear'}">${isLong ? 'LONG' : 'SHORT'}</span></td>
                     <td class="mono text-muted">${dt}</td>
                     <td class="mono">$${fmtPrice(sig.price)}</td>
@@ -2332,13 +2371,15 @@
 
                 // Render Backtest Signals
                 const sigs = data.signals || [];
+                cachedBacktestSignals = sigs;
                 if (sigs.length === 0) {
                     body.innerHTML = `<tr><td colspan="6" style="text-align:center; color:var(--text-muted); padding:24px;">此區間內未達開倉門檻，無交易訊號</td></tr>`;
                 } else {
-                    body.innerHTML = [...sigs].reverse().map(sig => {
+                    body.innerHTML = [...sigs].reverse().map((sig, revIdx) => {
+                        const origIdx = sigs.length - 1 - revIdx;
                         const isLong = sig.type === 'long';
                         const dt = new Date(sig.time * 1000).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-                        return `<tr class="clickable-row" onclick="jumpToSignalTime(${sig.time})">
+                        return `<tr class="clickable-row" onclick="focusSignalByIndex('bt', ${origIdx})">
                             <td><span class="tag ${isLong ? 'tag-bull' : 'tag-bear'}">${isLong ? 'LONG' : 'SHORT'}</span></td>
                             <td class="mono text-muted">${dt}</td>
                             <td class="mono">$${fmtPrice(sig.price)}</td>
@@ -2418,6 +2459,90 @@
                     ctx.fillStyle = "rgba(132, 142, 156, 0.11)";
                 }
                 ctx.fillRect(anchorX - barW, y - barH / 2, barW, barH);
+            }
+
+            // 🎯 繪製單筆聚焦交易的 TradingView 風格風報比區間盒 (Entry / SL / TP1 / TP2 + 出場連線)
+            const targetSig = pinnedSignal || hoveredSignal;
+            if (targetSig && chart && targetSig.time && targetSig.price) {
+                const ts = chart.timeScale();
+                const x1 = ts.timeToCoordinate(Math.floor(Number(targetSig.time)));
+                const exitT = targetSig.exit_time ? Math.floor(Number(targetSig.exit_time)) : lastCandleTime;
+                let x2 = exitT ? ts.timeToCoordinate(exitT) : null;
+                if (x1 !== null) {
+                    if (x2 === null || x2 <= x1 + 24) x2 = Math.min(w - 72, x1 + 90);
+                    const boxW = Math.max(24, x2 - x1);
+                    const yEntry = candleSeries.priceToCoordinate(Number(targetSig.price));
+                    const ySl = candleSeries.priceToCoordinate(Number(targetSig.sl));
+                    const yTp1 = candleSeries.priceToCoordinate(Number(targetSig.tp1 || targetSig.tp));
+                    const yTp2 = candleSeries.priceToCoordinate(Number(targetSig.tp2 || targetSig.tp));
+
+                    if (yEntry !== null && ySl !== null && yTp2 !== null) {
+                        // TP 獲利區間盒 (半透明綠)
+                        const tpTop = Math.min(yEntry, yTp2);
+                        const tpH = Math.abs(yTp2 - yEntry);
+                        ctx.fillStyle = "rgba(14, 203, 129, 0.13)";
+                        ctx.fillRect(x1, tpTop, boxW, tpH);
+                        ctx.strokeStyle = "rgba(14, 203, 129, 0.55)";
+                        ctx.lineWidth = 1;
+                        ctx.strokeRect(x1, tpTop, boxW, tpH);
+
+                        // SL 風險區間盒 (半透明紅)
+                        const slTop = Math.min(yEntry, ySl);
+                        const slH = Math.abs(ySl - yEntry);
+                        ctx.fillStyle = "rgba(246, 70, 93, 0.13)";
+                        ctx.fillRect(x1, slTop, boxW, slH);
+                        ctx.strokeStyle = "rgba(246, 70, 93, 0.55)";
+                        ctx.strokeRect(x1, slTop, boxW, slH);
+
+                        // TP1 虛線標示
+                        if (yTp1 !== null) {
+                            ctx.save();
+                            ctx.setLineDash([4, 3]);
+                            ctx.strokeStyle = "rgba(245, 158, 11, 0.75)";
+                            ctx.beginPath();
+                            ctx.moveTo(x1, yTp1);
+                            ctx.lineTo(x1 + boxW, yTp1);
+                            ctx.stroke();
+                            ctx.restore();
+                        }
+
+                        // 進場 → 出場點連線與結算小標籤
+                        if (targetSig.exit_price) {
+                            const yExit = candleSeries.priceToCoordinate(Number(targetSig.exit_price));
+                            if (yExit !== null) {
+                                const isWin = (targetSig.pnl_r || 0) >= 0;
+                                const lineCol = isWin ? "#0ECB81" : "#F6465D";
+                                ctx.save();
+                                ctx.setLineDash([3, 3]);
+                                ctx.strokeStyle = lineCol;
+                                ctx.lineWidth = 1.5;
+                                ctx.beginPath();
+                                ctx.moveTo(x1, yEntry);
+                                ctx.lineTo(x2, yExit);
+                                ctx.stroke();
+                                ctx.restore();
+
+                                ctx.fillStyle = lineCol;
+                                ctx.beginPath();
+                                ctx.arc(x2, yExit, 3.5, 0, Math.PI * 2);
+                                ctx.fill();
+
+                                const lbl = `${targetSig.exit_type || 'EXIT'} ${(targetSig.pnl_r || 0) >= 0 ? '+' : ''}${targetSig.pnl_r || 0}R`;
+                                ctx.font = "600 10.5px 'JetBrains Mono', monospace";
+                                const tw = ctx.measureText(lbl).width + 10;
+                                const bx = Math.min(w - 72 - tw, x2 + 6);
+                                const by = yExit - 9;
+                                ctx.fillStyle = "rgba(11, 14, 17, 0.92)";
+                                ctx.fillRect(bx, by, tw, 18);
+                                ctx.strokeStyle = lineCol;
+                                ctx.lineWidth = 1;
+                                ctx.strokeRect(bx, by, tw, 18);
+                                ctx.fillStyle = lineCol;
+                                ctx.fillText(lbl, bx + 5, by + 12.5);
+                            }
+                        }
+                    }
+                }
             }
         }
 

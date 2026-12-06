@@ -379,9 +379,6 @@ def analyze_vp_interaction(df: pd.DataFrame, vp: dict, bars: int = 5, level_name
             elif is_breakout_vah:
                 score += 18
                 details.append(f"{prefix}雙K突破VAH(+18)")
-            elif is_confirmed_breakdown_poc:
-                score -= 12
-                details.append(f"{prefix}雙K跌破POC(-12)")
 
     score = max(-25, min(25, score))
     signal = "bullish" if score > 0 else ("bearish" if score < 0 else "none")

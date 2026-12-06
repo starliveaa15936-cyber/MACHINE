@@ -153,7 +153,8 @@ def generate_historical_signals(
                     sl_dist, tp2_mult, use_vp_struct = vp_sl_dist, vp_rr, True
 
         if not use_vp_struct:
-            sl_dist = max(entry_price * 0.012, min(entry_price * 0.025, 1.25 * curr_atr))
+            # 統一以 1.8 * ATR 作為止損寬度 (下限 0.8%、上限 4.0%)，讓 BTC/ETH/SOL 享有完全一致的波動呼吸空間
+            sl_dist = max(entry_price * 0.008, min(entry_price * 0.040, 1.8 * curr_atr))
             h4_sc, day_sc = state.get("structure_score", 0), state.get("bias_score", 0)
             triple = (h4_sc > 5 and day_sc > 5) if is_long else (h4_sc < -5 and day_sc < -5)
             tp2_mult = 3.20 if triple else 2.60
@@ -230,11 +231,12 @@ def generate_historical_signals(
                     break
 
             bars_held = k - i
-            if bars_held >= 2 and (bars_held % 2 == 0):
+            # 至少持倉滿 8 小時且每 4 根檢核一次，反向分數達極端 (35/65) 才觸發 AI_EXIT，避免剛進場被震出
+            if bars_held >= 8 and (bars_held % 4 == 0):
                 df_k_slice = df.iloc[max(0, k - 80):k + 1]
                 s4_k, sd_k = _slice_htf(t_k)
                 state_k = evaluate_trading_state(df_k_slice, s4_k, sd_k, cg_data=None, long_th=long_th, short_th=short_th)
-                ai_exit_trigger = (state_k["total_score"] < 42) if is_long else (state_k["total_score"] > 58)
+                ai_exit_trigger = (state_k["total_score"] < 35) if is_long else (state_k["total_score"] > 65)
                 if ai_exit_trigger:
                     exit_p = float(df["close"].iloc[k])
                     rem_r = ((exit_p - entry_price) if is_long else (entry_price - exit_p)) / sl_dist if sl_dist > 0 else 0.0
@@ -243,7 +245,8 @@ def generate_historical_signals(
                     exit_found, exit_bar_idx = True, k
                     break
 
-            if not hit_tp1 and bars_held >= 12:
+            # 盤整消耗逾時放寬至 24 小時，且多空失敗回落門檻完全對稱 (0.15R)
+            if not hit_tp1 and bars_held >= 24:
                 vol_held_avg = float(df["volume"].iloc[i + 1:k + 1].mean())
                 vol_entry = float(df["volume"].iloc[i])
                 if is_long:
@@ -251,7 +254,7 @@ def generate_historical_signals(
                     fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["high"].iloc[idx_s]) >= entry_price + sl_dist * 0.3 and float(df["close"].iloc[idx_s]) <= entry_price + sl_dist * 0.15)
                 else:
                     is_decay = (float(df["low"].iloc[i + 1:k + 1].min()) > entry_price - sl_dist * 0.5) and (vol_held_avg < vol_entry * 0.85)
-                    fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["low"].iloc[idx_s]) <= entry_price - sl_dist * 0.3 and float(df["close"].iloc[idx_s]) >= entry_price - sl_dist * 0.10)
+                    fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["low"].iloc[idx_s]) <= entry_price - sl_dist * 0.3 and float(df["close"].iloc[idx_s]) >= entry_price - sl_dist * 0.15)
 
                 if is_decay or fails >= 2:
                     exit_p = float(df["close"].iloc[k])
