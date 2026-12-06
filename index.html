@@ -905,6 +905,10 @@
             </div>
 
             <div class="ticker-right">
+                <button class="conn-pill" id="hdr-alert-btn" onclick="openAlertSettings()" style="cursor:pointer;" title="設定 Telegram / Discord 即時推播警報">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path><path d="M13.73 21a2 2 0 0 1-3.46 0"></path></svg>
+                    <span id="hdr-alert-label">警報未啟用</span>
+                </button>
                 <div class="conn-pill" title="Binance WebSocket 與後端引擎狀態">
                     <span class="conn-dot" id="ws-dot"></span>
                     <span id="ws-status-text">LIVE</span>
@@ -954,6 +958,7 @@
                     </div>
 
                     <div class="chart-canvas-wrap" id="tv_chart_container">
+                        <canvas id="vp-histogram-canvas" style="position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:6;"></canvas>
                         <div class="chart-ema-legend" id="chart-ema-legend">
                             <span style="color:var(--cyan);">EMA20: <b id="leg-ema20">--</b></span>
                             <span style="color:var(--amber);">EMA50: <b id="leg-ema50">--</b></span>
@@ -1307,8 +1312,35 @@
                     <div class="rail-pane" id="rpane-aux">
                         <div class="icard">
                             <div class="icard-head">
-                                <span>月相週期參考 (Lunar Phase)</span>
-                                <span class="mono" id="lunar-score-display">--</span>
+                                <span>Telegram / Discord 推播警報</span>
+                                <span class="tag tag-muted" id="alert-cfg-status">未啟用</span>
+                            </div>
+                            <div class="icard-body">
+                                <label style="font-size:11px; color:var(--text-secondary);">Discord Webhook URL</label>
+                                <input type="password" class="sym-search-input" id="cfg-discord-url" placeholder="https://discord.com/api/webhooks/...">
+
+                                <label style="font-size:11px; color:var(--text-secondary); margin-top:2px;">Telegram Bot Token</label>
+                                <input type="password" class="sym-search-input" id="cfg-tg-token" placeholder="123456789:AAH...">
+
+                                <label style="font-size:11px; color:var(--text-secondary); margin-top:2px;">Telegram Chat ID</label>
+                                <input type="text" class="sym-search-input" id="cfg-tg-chat" placeholder="例: 987654321 或 -100...">
+
+                                <label style="display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--text-primary); margin-top:4px; cursor:pointer;">
+                                    <input type="checkbox" id="cfg-alert-auto">
+                                    <span>新開倉訊號出現時自動推播（僅存於本機瀏覽器）</span>
+                                </label>
+
+                                <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-top:4px;">
+                                    <button class="btn-primary" style="justify-content:center;" onclick="saveAlertConfig()">儲存設定</button>
+                                    <button class="tb-btn active" style="justify-content:center; padding:6px;" id="test-alert-btn" onclick="sendTestAlert()">發送測試</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="icard">
+                            <div class="icard-head">
+                                <span>月相週期參考 (0% 權重)</span>
+                                <span class="mono" id="lunar-score-display">純參考</span>
                             </div>
                             <div class="icard-body">
                                 <div class="irow">
@@ -1614,6 +1646,13 @@
                 container.appendChild(tip);
             }
             subscribeCrosshairMove(container, tip);
+
+            // 縮放或拖曳圖表時即時同步重繪右側 VP 籌碼直方圖
+            chart.timeScale().subscribeVisibleLogicalRangeChange(() => {
+                requestAnimationFrame(drawVpHistogram);
+            });
+            container.addEventListener('wheel', () => requestAnimationFrame(drawVpHistogram), { passive: true });
+            container.addEventListener('mouseup', () => requestAnimationFrame(drawVpHistogram));
         }
 
         function initEquityChart() {
@@ -1640,6 +1679,7 @@
             const c = document.getElementById("tv_chart_container");
             if (chart && c) chart.applyOptions({ width: c.clientWidth, height: c.clientHeight });
             resizeEquityChart();
+            requestAnimationFrame(drawVpHistogram);
         }
 
         function resizeEquityChart() {
@@ -1846,6 +1886,7 @@
                 renderConvictionPanel(data);
                 renderRightCards(data);
                 renderLiveSignalsTable(data.historical_signals || []);
+                checkAndDispatchAutoAlert(data);
 
                 const ms = Math.round(performance.now() - t0);
                 addLog("ENGINE", `${currentSymbol} (${currentInterval}) 更新完成 (${ms}ms) · 分數 ${data.layered_scores?.total ?? '--'}`);
@@ -1919,7 +1960,7 @@
                 if (leg) leg.style.display = "none";
             }
 
-            // 2. VP Price Lines
+            // 2. VP Price Lines + Right-side Volume Profile Histogram
             [vahLine, pocLine, valLine].forEach(l => { if (l) { try { candleSeries.removePriceLine(l); } catch (e) {} } });
             vahLine = pocLine = valLine = null;
             if (overlays.vp) {
@@ -1930,6 +1971,7 @@
                     valLine = candleSeries.createPriceLine({ price: vp.val, color: 'rgba(246,70,93,0.7)', lineWidth: 1, lineStyle: LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: 'VAL' });
                 }
             }
+            requestAnimationFrame(drawVpHistogram);
 
             // 3. SMC FVG Active Zones (top/bottom lines of most recent 2 active FVGs)
             fvgPriceLines.forEach(l => { try { candleSeries.removePriceLine(l); } catch (e) {} });
@@ -2161,10 +2203,9 @@
                 document.getElementById("lunar-illum-bar").style.width = `${lunar.illumination}%`;
                 document.getElementById("lunar-next-display").innerText = `${(lunar.next_phase || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9 ]/g, '').trim()} (${lunar.days_to_next}天)`;
                 document.getElementById("lunar-detail-text").innerText = lunar.detail || "--";
-                const lsPts = lunar.lunar_pts ?? 0;
                 const lsEl = document.getElementById("lunar-score-display");
-                lsEl.innerText = `${lsPts > 0 ? '+' : ''}${lsPts} 分`;
-                lsEl.style.color = lsPts > 0 ? 'var(--bull)' : (lsPts < 0 ? 'var(--bear)' : 'var(--text-secondary)');
+                lsEl.innerText = "純參考 (0%)";
+                lsEl.style.color = 'var(--text-secondary)';
             }
 
             // 6. Active / Latest Signal Card
@@ -2329,9 +2370,188 @@
 
         window.addEventListener("resize", resizeCharts);
 
+        // ===== Right-Side Volume Profile Histogram Overlay =====
+        function drawVpHistogram() {
+            const canvas = document.getElementById("vp-histogram-canvas");
+            const wrap = document.getElementById("tv_chart_container");
+            if (!canvas || !wrap || !candleSeries) return;
+
+            const dpr = window.devicePixelRatio || 1;
+            const w = wrap.clientWidth || 0;
+            const h = wrap.clientHeight || 0;
+            if (w <= 0 || h <= 0) return;
+
+            if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+                canvas.width = Math.floor(w * dpr);
+                canvas.height = Math.floor(h * dpr);
+            }
+            const ctx = canvas.getContext("2d");
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            ctx.clearRect(0, 0, w, h);
+
+            if (!overlays.vp || !cachedData || !cachedData.vp || !Array.isArray(cachedData.vp.histogram)) return;
+            const bins = cachedData.vp.histogram;
+            if (bins.length < 2) return;
+
+            const rightAxisMargin = 68;
+            const maxBarWidth = Math.min(115, Math.max(55, w * 0.14));
+            const anchorX = w - rightAxisMargin;
+            if (anchorX <= maxBarWidth) return;
+
+            const coords = bins.map(b => candleSeries.priceToCoordinate(b.price));
+            for (let i = 0; i < bins.length; i++) {
+                const y = coords[i];
+                if (y === null || y === undefined || y < 0 || y > h - 24) continue;
+                const nextY = (i + 1 < coords.length && coords[i + 1] !== null) ? coords[i + 1] : null;
+                const prevY = (i - 1 >= 0 && coords[i - 1] !== null) ? coords[i - 1] : null;
+                let barH = 4;
+                if (nextY !== null) barH = Math.abs(y - nextY);
+                else if (prevY !== null) barH = Math.abs(prevY - y);
+                barH = Math.max(1.5, Math.min(14, barH - 1));
+
+                const barW = Math.max(2, bins[i].pct * maxBarWidth);
+                if (bins[i].is_poc) {
+                    ctx.fillStyle = "rgba(245, 158, 11, 0.46)";
+                } else if (bins[i].in_va) {
+                    ctx.fillStyle = "rgba(59, 130, 246, 0.24)";
+                } else {
+                    ctx.fillStyle = "rgba(132, 142, 156, 0.11)";
+                }
+                ctx.fillRect(anchorX - barW, y - barH / 2, barW, barH);
+            }
+        }
+
+        // ===== Telegram / Discord Real Webhook Alerts =====
+        function loadAlertConfig() {
+            try {
+                return JSON.parse(localStorage.getItem("machine_alert_cfg_v1") || "{}") || {};
+            } catch (e) { return {}; }
+        }
+
+        function hydrateAlertUI() {
+            const cfg = loadAlertConfig();
+            const dEl = document.getElementById("cfg-discord-url");
+            const tEl = document.getElementById("cfg-tg-token");
+            const cEl = document.getElementById("cfg-tg-chat");
+            const aEl = document.getElementById("cfg-alert-auto");
+            if (dEl) dEl.value = cfg.discord_webhook || "";
+            if (tEl) tEl.value = cfg.telegram_bot_token || "";
+            if (cEl) cEl.value = cfg.telegram_chat_id || "";
+            if (aEl) aEl.checked = Boolean(cfg.auto_enabled);
+
+            const hasChannel = Boolean((cfg.discord_webhook || "").trim() || ((cfg.telegram_bot_token || "").trim() && (cfg.telegram_chat_id || "").trim()));
+            const isArmed = hasChannel && Boolean(cfg.auto_enabled);
+            const stEl = document.getElementById("alert-cfg-status");
+            const hdrLbl = document.getElementById("hdr-alert-label");
+            if (stEl) {
+                stEl.innerText = isArmed ? "自動推播中" : (hasChannel ? "已設定(手動)" : "未啟用");
+                stEl.className = `tag ${isArmed ? 'tag-bull' : (hasChannel ? 'tag-accent' : 'tag-muted')}`;
+            }
+            if (hdrLbl) {
+                hdrLbl.innerText = isArmed ? "警報已啟用" : (hasChannel ? "警報待機" : "警報未啟用");
+                hdrLbl.style.color = isArmed ? "var(--bull)" : "var(--text-secondary)";
+            }
+        }
+
+        function openAlertSettings() {
+            switchRailTab("aux");
+            const inp = document.getElementById("cfg-discord-url");
+            if (inp) inp.focus();
+        }
+
+        function saveAlertConfig() {
+            const cfg = {
+                discord_webhook: (document.getElementById("cfg-discord-url")?.value || "").trim(),
+                telegram_bot_token: (document.getElementById("cfg-tg-token")?.value || "").trim(),
+                telegram_chat_id: (document.getElementById("cfg-tg-chat")?.value || "").trim(),
+                auto_enabled: Boolean(document.getElementById("cfg-alert-auto")?.checked),
+            };
+            localStorage.setItem("machine_alert_cfg_v1", JSON.stringify(cfg));
+            hydrateAlertUI();
+            showToast("警報設定已儲存於本機瀏覽器");
+            addLog("ALERT", cfg.auto_enabled ? "已啟用新開倉訊號自動推播" : "已儲存警報通道設定");
+        }
+
+        async function sendTestAlert() {
+            saveAlertConfig();
+            const cfg = loadAlertConfig();
+            const btn = document.getElementById("test-alert-btn");
+            if (btn) { btn.disabled = true; btn.innerText = "發送中..."; }
+            try {
+                const priceTxt = document.getElementById("hdr-live-price")?.innerText || "--";
+                const scoreTxt = document.getElementById("total-score-val")?.innerText || "--";
+                const res = await fetch("/api/alerts/send", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        ...cfg,
+                        title: `THE MACHINE 測試警報 · ${currentSymbol}`,
+                        message: `連線測試成功！\n當前標價：${priceTxt}\nAI 多空動能分數：${scoreTxt}/100`,
+                        is_bull: null
+                    })
+                });
+                const out = await res.json();
+                if (out.ok) {
+                    const summary = (out.results || []).map(r => `${r.channel}: ${r.detail}`).join(" / ");
+                    showToast(`推播成功 (${summary})`);
+                    addLog("ALERT", `測試推播成功 (${summary})`);
+                } else {
+                    const errMsg = out.error || (out.results || []).map(r => `${r.channel}: ${r.detail}`).join(" / ") || "發送失敗";
+                    showToast(errMsg);
+                    addLog("WARN", `測試推播失敗: ${errMsg}`);
+                }
+            } catch (e) {
+                showToast("網路錯誤，無法發送測試警報");
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = "發送測試"; }
+            }
+        }
+
+        async function checkAndDispatchAutoAlert(data) {
+            const cfg = loadAlertConfig();
+            if (!cfg.auto_enabled) return;
+            if (!cfg.discord_webhook && !(cfg.telegram_bot_token && cfg.telegram_chat_id)) return;
+            const sigs = data.historical_signals || [];
+            if (sigs.length === 0) return;
+            const latest = sigs[sigs.length - 1];
+            if (!latest || latest.status !== "HOLD") return;
+
+            const sigKey = `${currentSymbol}_${latest.type}_${latest.time}`;
+            if (localStorage.getItem("last_alerted_sig_key") === sigKey) return;
+
+            const isLong = latest.type === "long";
+            const msg = [
+                `方向：${isLong ? "LONG 做多" : "SHORT 做空"} (分數 ${latest.score}/100)`,
+                `進場價：$${fmtPrice(latest.price)}`,
+                `止損 SL：$${fmtPrice(latest.sl)}`,
+                `目標 TP1：$${fmtPrice(latest.tp1 || latest.tp)} | TP2：$${fmtPrice(latest.tp2 || latest.tp)}`,
+                `模式：${latest.mode || "TREND"}`,
+                `理由：${latest.reason || "多因子共振"}`
+            ].join("\n");
+
+            try {
+                const res = await fetch("/api/alerts/send", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        ...cfg,
+                        title: `THE MACHINE 新開倉訊號 · ${currentSymbol}`,
+                        message: msg,
+                        is_bull: isLong
+                    })
+                });
+                const out = await res.json();
+                if (out.ok) {
+                    localStorage.setItem("last_alerted_sig_key", sigKey);
+                    addLog("ALERT", `已自動推播新訊號 ${sigKey}`);
+                }
+            } catch (e) {}
+        }
+
         // ===== Boot =====
         window.onload = () => {
             renderSymbolControls();
+            hydrateAlertUI();
             initChart();
             initEquityChart();
             connectBinanceWS();

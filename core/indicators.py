@@ -218,10 +218,24 @@ def calculate_rolling_vp(df: pd.DataFrame, value_area_pct: float = 0.70, window:
 
     val_price = (bins[left_idx] + bins[left_idx + 1]) / 2
     vah_price = (bins[right_idx] + bins[right_idx + 1]) / 2
+
+    max_bin_vol = float(vol_profile.max()) if len(vol_profile) > 0 else 1.0
+    histogram = []
+    for idx_b in range(len(vol_profile)):
+        mid_p = (bins[idx_b] + bins[idx_b + 1]) / 2.0
+        v_b = float(vol_profile[idx_b])
+        histogram.append({
+            "price": round_price(mid_p),
+            "pct": round(v_b / max_bin_vol, 4) if max_bin_vol > 0 else 0.0,
+            "in_va": bool(left_idx <= idx_b <= right_idx),
+            "is_poc": bool(idx_b == poc_idx),
+        })
+
     return {
         "vah": round_price(vah_price),
         "poc": round_price(poc_price),
         "val": round_price(val_price),
+        "histogram": histogram,
     }
 
 

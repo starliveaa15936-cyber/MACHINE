@@ -1,9 +1,12 @@
 import asyncio
 import os
+import httpx
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, Query
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from pydantic import BaseModel
+from typing import Optional
 
 from core.cache import CACHE, round_price
 from core.data_feed import (
@@ -210,6 +213,54 @@ async def run_backtest_api(
         "note": "回測使用 80% 技術結構權重模式（不含即時衍生品 OI/FR/CVD）。",
         "score_mode": "80% weight (EMA+VP+RSI+Lunar, no live derivatives)",
     }
+
+
+class AlertPayload(BaseModel):
+    discord_webhook: Optional[str] = ""
+    telegram_bot_token: Optional[str] = ""
+    telegram_chat_id: Optional[str] = ""
+    title: str = "THE MACHINE 交易警報"
+    message: str = ""
+    is_bull: Optional[bool] = None
+
+
+@app.post("/api/alerts/send")
+async def send_alert_webhook(payload: AlertPayload):
+    """真實發送警報至 Discord Webhook 與/或 Telegram Bot API"""
+    results = []
+    discord_url = (payload.discord_webhook or "").strip()
+    tg_token = (payload.telegram_bot_token or "").strip()
+    tg_chat = (payload.telegram_chat_id or "").strip()
+
+    if not discord_url and not (tg_token and tg_chat):
+        return {"ok": False, "error": "請至少填寫 Discord Webhook URL，或同時填寫 Telegram Bot Token 與 Chat ID。"}
+
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        if discord_url:
+            if not discord_url.startswith(("https://discord.com/api/webhooks/", "https://discordapp.com/api/webhooks/")):
+                results.append({"channel": "Discord", "ok": False, "detail": "Webhook URL 格式不正確"})
+            else:
+                color = 0x0ECB81 if payload.is_bull is True else (0xF6465D if payload.is_bull is False else 0x3B82F6)
+                embed = {"embeds": [{"title": payload.title, "description": payload.message, "color": color}]}
+                try:
+                    r = await client.post(discord_url, json=embed)
+                    ok = r.status_code in (200, 204)
+                    results.append({"channel": "Discord", "ok": ok, "detail": "推播成功" if ok else f"HTTP {r.status_code}"})
+                except Exception as e:
+                    results.append({"channel": "Discord", "ok": False, "detail": str(e)})
+
+        if tg_token and tg_chat:
+            tg_url = f"https://api.telegram.org/bot{tg_token}/sendMessage"
+            text = f"*{payload.title}*\n{payload.message}"
+            try:
+                r = await client.post(tg_url, json={"chat_id": tg_chat, "text": text, "parse_mode": "Markdown"})
+                ok = r.status_code == 200
+                results.append({"channel": "Telegram", "ok": ok, "detail": "推播成功" if ok else f"HTTP {r.status_code}"})
+            except Exception as e:
+                results.append({"channel": "Telegram", "ok": False, "detail": str(e)})
+
+    any_ok = any(x["ok"] for x in results)
+    return {"ok": any_ok, "results": results}
 
 
 @app.get("/", response_class=HTMLResponse)
