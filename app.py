@@ -21,10 +21,29 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 # 時間週期對照表：前端傳來的 interval 參數 -> Binance K 線週期
 TF_MAP = {"15": "15m", "60": "1h", "240": "4h", "D": "1d", "W": "1w"}
 
-# ===== 高效記憶體 TTL 快取 =====
+# ===== 動態價格精度工具 (支援 BTC 高價幣至 PEPE/DOGE 低價幣) =====
+def round_price(val: float) -> float:
+    val = float(val)
+    a = abs(val)
+    if a == 0:
+        return 0.0
+    if a >= 1000:
+        return round(val, 2)
+    if a >= 10:
+        return round(val, 3)
+    if a >= 1:
+        return round(val, 4)
+    if a >= 0.01:
+        return round(val, 5)
+    if a >= 0.0001:
+        return round(val, 6)
+    return round(val, 8)
+
+# ===== 高效記憶體 TTL 快取 (含上限防記憶體洩漏) =====
 class SimpleTTLCache:
-    def __init__(self, ttl_seconds: int = 15):
+    def __init__(self, ttl_seconds: int = 15, max_size: int = 256):
         self.ttl = ttl_seconds
+        self.max_size = max_size
         self.cache = {}
 
     def get(self, key: str):
@@ -37,8 +56,16 @@ class SimpleTTLCache:
         return None
 
     def set(self, key: str, val, custom_ttl: float = None):
+        now = time.time()
+        if len(self.cache) >= self.max_size:
+            expired = [k for k, (_, exp) in self.cache.items() if now >= exp]
+            for k in expired:
+                del self.cache[k]
+            if len(self.cache) >= self.max_size:
+                oldest_key = min(self.cache, key=lambda k: self.cache[k][1])
+                del self.cache[oldest_key]
         ttl = custom_ttl if custom_ttl is not None else self.ttl
-        self.cache[key] = (val, time.time() + ttl)
+        self.cache[key] = (val, now + ttl)
 
 CACHE = SimpleTTLCache(ttl_seconds=20)
 
@@ -422,7 +449,8 @@ def calculate_rolling_vp(df: pd.DataFrame, value_area_pct: float = 0.70, window:
     price_min = df['low'].min()
     price_max = df['high'].max()
     if price_max == price_min:
-        return {"vah": round(float(price_max), 2), "poc": round(float(price_max), 2), "val": round(float(price_max), 2)}
+        p = round_price(price_max)
+        return {"vah": p, "poc": p, "val": p}
 
     # 改動 2：VP bins 動態化 —— 依價格區間動態計算解析度，避免 BTC 高價幣粒度太粗、低價幣粒度太細
     price_range = float(price_max) - float(price_min)
@@ -441,7 +469,8 @@ def calculate_rolling_vp(df: pd.DataFrame, value_area_pct: float = 0.70, window:
 
     valid = overlap_counts > 0
     if not valid.any():
-        return {"vah": round(float(price_max), 2), "poc": round(float(price_max), 2), "val": round(float(price_max), 2)}
+        p = round_price(price_max)
+        return {"vah": p, "poc": p, "val": p}
 
     vol_per_bin = np.zeros_like(overlap, dtype=float)
     vol_per_bin[valid] = overlap[valid] * (vols[valid, None] / overlap_counts[valid, None])
@@ -452,7 +481,8 @@ def calculate_rolling_vp(df: pd.DataFrame, value_area_pct: float = 0.70, window:
 
     total_vol = vol_profile.sum()
     if total_vol <= 0:
-        return {"vah": round(float(price_max), 2), "poc": round(float(price_max), 2), "val": round(float(price_max), 2)}
+        p = round_price(price_max)
+        return {"vah": p, "poc": p, "val": p}
 
     target_vol = total_vol * value_area_pct
     current_vol = vol_profile[poc_idx]
@@ -476,15 +506,15 @@ def calculate_rolling_vp(df: pd.DataFrame, value_area_pct: float = 0.70, window:
     vah_price = (bins[right_idx] + bins[right_idx + 1]) / 2
 
     return {
-        "vah": round(float(vah_price), 2),
-        "poc": round(float(poc_price), 2),
-        "val": round(float(val_price), 2)
+        "vah": round_price(vah_price),
+        "poc": round_price(poc_price),
+        "val": round_price(val_price)
     }
 
-def calculate_adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
-    """標準 ADX (Average Directional Index) 趨勢強度指標計算"""
+def calculate_adx_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    """標準 ADX (Average Directional Index) 趨勢強度序列計算"""
     if df.empty or len(df) < period + 5:
-        return pd.Series(0.0, index=df.index)
+        return pd.Series(20.0, index=df.index)
     
     high = df['high']
     low  = df['low']
@@ -510,8 +540,18 @@ def calculate_adx(df: pd.DataFrame, period: int = 14) -> pd.Series:
     
     di_sum = plus_di + minus_di
     dx = 100 * ((plus_di - minus_di).abs() / di_sum.replace(0, np.nan))
-    adx = dx.ewm(alpha=1/period, min_periods=period, adjust=False).mean().fillna(0.0)
+    adx = dx.ewm(alpha=1/period, min_periods=period, adjust=False).mean().fillna(20.0)
     return adx
+
+def calculate_adx(df: pd.DataFrame, length: int = 14) -> float:
+    """回傳最新一根 K 線的 ADX 數值"""
+    if df.empty or len(df) < length + 5:
+        return 20.0
+    if 'adx' in df.columns and not pd.isna(df['adx'].iloc[-1]):
+        return float(df['adx'].iloc[-1])
+    adx_s = calculate_adx_series(df, period=length)
+    val = adx_s.iloc[-1]
+    return float(val) if not pd.isna(val) else 20.0
 
 def calculate_rsi(series: pd.Series, period: int = 14) -> pd.Series:
     """簡易 RSI 計算 (Wilder Exponential Smoothing)"""
@@ -558,8 +598,8 @@ def detect_fvg_gaps(df: pd.DataFrame, max_gaps: int = 6):
                 fvg_list.append({
                     "type": "bullish",
                     "time": t_curr,
-                    "bottom": round(gap_bottom, 2),
-                    "top": round(gap_top, 2)
+                    "bottom": round_price(gap_bottom),
+                    "top": round_price(gap_top)
                 })
 
         # 檢測 Bearish FVG
@@ -575,8 +615,8 @@ def detect_fvg_gaps(df: pd.DataFrame, max_gaps: int = 6):
                 fvg_list.append({
                     "type": "bearish",
                     "time": t_curr,
-                    "bottom": round(gap_bottom, 2),
-                    "top": round(gap_top, 2)
+                    "bottom": round_price(gap_bottom),
+                    "top": round_price(gap_top)
                 })
 
     return fvg_list[-max_gaps:]
@@ -847,41 +887,12 @@ def analyze_ema_trend(df: pd.DataFrame, tf_name: str = ""):
     return {
         "status": status,
         "score": score,
-        "ema20": round(curr_ema20, 2),
-        "ema50": round(curr_ema50, 2),
+        "ema20": round_price(curr_ema20),
+        "ema50": round_price(curr_ema50),
+        "ema200": round_price(curr_ema200),
         "relation": relation,
-        "detail": f"{tf_name} EMA20:{round(curr_ema20,2)} / EMA50:{round(curr_ema50,2)}"
+        "detail": f"{tf_name} EMA20:{round_price(curr_ema20)} / EMA50:{round_price(curr_ema50)}"
     }
-
-def calculate_adx(df: pd.DataFrame, length: int = 14) -> float:
-    if df.empty or len(df) < length + 10:
-        return 20.0
-    high = df['high']
-    low = df['low']
-    close = df['close']
-
-    tr1 = high - low
-    tr2 = (high - close.shift(1)).abs()
-    tr3 = (low - close.shift(1)).abs()
-    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-
-    up_move = high - high.shift(1)
-    down_move = low.shift(1) - low
-
-    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
-    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
-
-    tr_smooth = pd.Series(tr).ewm(alpha=1/length, adjust=False).mean()
-    plus_di = 100 * pd.Series(plus_dm).ewm(alpha=1/length, adjust=False).mean() / tr_smooth.replace(0, 1e-8)
-    minus_di = 100 * pd.Series(minus_dm).ewm(alpha=1/length, adjust=False).mean() / tr_smooth.replace(0, 1e-8)
-
-    di_diff = (plus_di - minus_di).abs()
-    di_sum = plus_di + minus_di
-    di_sum = di_sum.replace(0, 1e-8)
-    dx = 100 * (di_diff / di_sum)
-
-    adx = dx.ewm(alpha=1/length, adjust=False).mean()
-    return float(adx.iloc[-1])
 
 # 🧠 統一核心決策引擎 (Symmetric Decision Engine with Market Regime Switching)
 def evaluate_trading_state(df_candles: pd.DataFrame, df_4h: pd.DataFrame = None, df_daily: pd.DataFrame = None, cg_data: dict = None, long_th: int = 72, short_th: int = 28) -> dict:
@@ -1003,20 +1014,26 @@ def evaluate_trading_state(df_candles: pd.DataFrame, df_4h: pd.DataFrame = None,
         vp_pts *= 1.33
         rsi_pts *= 1.33
 
-    # 5. 月相情緒微調 (10% 權重)
-    lunar_data = calculate_lunar_phase(df=df_candles)
+    # 5. 月相情緒微調 (使用當前 K 線時間戳避免回測前視偏差)
+    bar_ts = None
+    if 'timestamp' in df_candles.columns and not pd.isna(df_candles['timestamp'].iloc[-1]):
+        bar_ts = float(df_candles['timestamp'].iloc[-1])
+    elif 'time' in df_candles.columns and not pd.isna(df_candles['time'].iloc[-1]):
+        bar_ts = float(df_candles['time'].iloc[-1])
+    lunar_data = calculate_lunar_phase(ts=bar_ts, df=df_candles)
     lunar_score = lunar_data.get("lunar_score", 0)
     lunar_pts = (lunar_score / 7.0) * 5.0
     lunar_data["lunar_pts"] = round(lunar_pts, 1)
 
-    # 🎯 核心二：軟性動態扣分系統 (Soft Penalty Deductions - 廢除硬性一刀切 HOLD)
-    soft_penalty = 0.0
+    # 🎯 核心二：多空對稱軟性衰減系統 (Symmetric Soft Dampening - 向中性 50 收斂，絕不單向偏向空頭)
+    raw_offset = ema_pts + rsi_pts + vp_pts + cg_pts + lunar_pts
+    damp_mult = 1.0
     if adx_val < 14.0:
-        soft_penalty -= 8.0  # 極度死寂區軟性扣 8分
+        damp_mult *= 0.70  # 極度死寂盤整：多空信心對稱衰減 30%
     if not _is_vol_confirmed:
-        soft_penalty -= 6.0  # 成交量萎縮軟性扣 6分
+        damp_mult *= 0.80  # 成交量萎縮：多空信心對稱衰減 20%
 
-    net_offset = ema_pts + rsi_pts + vp_pts + cg_pts + lunar_pts + soft_penalty
+    net_offset = raw_offset * damp_mult
     total_score = int(round(50.0 + net_offset))
     total_score = max(0, min(100, total_score))
 
@@ -1172,20 +1189,21 @@ def evaluate_trading_state(df_candles: pd.DataFrame, df_4h: pd.DataFrame = None,
         if has_recent_bear_surge:
             action = "HOLD"
             mode = "BEARISH_ENGULFING_GUARD (近期爆量拉回陰包陽嚴禁追高)"
-    # 🛑 4. RSI 背離方向衝突禁令 (Divergence Direction Conflict Guard)
-    has_cur_bear_div = rsi_div_current.get("type") == "bearish"
-    has_4h_bear_div  = rsi_div_4h.get("type") == "bearish"
-    has_cur_bull_div = rsi_div_current.get("type") == "bullish"
-    has_4h_bull_div  = rsi_div_4h.get("type") == "bullish"
+    # 🛑 4. RSI 背離方向衝突禁令 (僅在震盪態生效，趨勢態依 Regime Switching 屏蔽逆勢背離攔截)
+    if not is_trend_regime:
+        has_cur_bear_div = rsi_div_current.get("type") == "bearish"
+        has_4h_bear_div  = rsi_div_4h.get("type") == "bearish"
+        has_cur_bull_div = rsi_div_current.get("type") == "bullish"
+        has_4h_bull_div  = rsi_div_4h.get("type") == "bullish"
 
-    if action == "BUY_LONG" and (has_cur_bear_div or has_4h_bear_div):
-        action = "HOLD"
-        mode = "RSI_BEAR_DIV_GUARD (頂背離風險嚴禁做多)"
-        total_score = min(61, total_score)
-    elif action == "SELL_SHORT" and (has_cur_bull_div or has_4h_bull_div):
-        action = "HOLD"
-        mode = "RSI_BULL_DIV_GUARD (底背離風險嚴禁做空)"
-        total_score = max(39, total_score)
+        if action == "BUY_LONG" and (has_cur_bear_div or has_4h_bear_div):
+            action = "HOLD"
+            mode = "RSI_BEAR_DIV_GUARD (震盪態頂背離風險攔截做多)"
+            total_score = min(61, total_score)
+        elif action == "SELL_SHORT" and (has_cur_bull_div or has_4h_bull_div):
+            action = "HOLD"
+            mode = "RSI_BULL_DIV_GUARD (震盪態底背離風險攔截做空)"
+            total_score = max(39, total_score)
 
     details = []
     if rsi_div_current.get("type") != "none":
@@ -1212,6 +1230,16 @@ def evaluate_trading_state(df_candles: pd.DataFrame, df_4h: pd.DataFrame = None,
         "entry_score": entry_score,
         "details": details,
         "lunar": lunar_data,   # 🌙 月相資料，供前端卡片顯示
+        "score_breakdown": {
+            "ema_pts": round(ema_pts, 1),
+            "vp_pts": round(vp_pts, 1),
+            "rsi_pts": round(rsi_pts, 1),
+            "cg_pts": round(cg_pts, 1),
+            "lunar_pts": round(lunar_pts, 1),
+            "damp_mult": round(damp_mult, 2),
+            "regime": "TREND" if is_trend_regime else "RANGE",
+            "adx": round(adx_val, 1),
+        },
     }
 
 def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: int = 32, interval: str = "60", df_4h: pd.DataFrame = None, df_daily: pd.DataFrame = None, cg_data: dict = None):
@@ -1232,6 +1260,8 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
         df['ema50'] = calculate_ema(df['close'], 50)
     if 'atr' not in df.columns:
         df['atr'] = calculate_atr(df, 14)
+    if 'adx' not in df.columns:
+        df['adx'] = calculate_adx_series(df, 14)
 
     if df_4h is not None and not df_4h.empty:
         df_4h = df_4h.copy()
@@ -1252,17 +1282,6 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
             df_daily['ema50'] = calculate_ema(df_daily['close'], 50)
 
     signals = []
-    # 改動 3：最小訊號間隔依 ADX 強度動態調整 —— 強趨勢允許更頻繁補倉，弱趨勢嚴格冷卻
-    # ADX 從最後一段可用 df 估算（此時尚未進入迴圈，用全量 df 預估）
-    _adx_init = float(calculate_adx(df, 14))
-    if _adx_init >= 35:
-        min_gap = 10   # 強趨勢：允許更頻繁加碼補倉
-    elif _adx_init >= 25:
-        min_gap = 18   # 正常趨勢：標準間隔
-    else:
-        min_gap = 30   # 弱趨勢/盤整：嚴格冷卻，過濾雜訊
-    if interval not in ("15", "60"):  # 4H / 日線圖表略微放寬
-        min_gap = max(min_gap, 8)
     last_signal_idx = -999
     last_signal_type = None
     last_signal_price = 0.0
@@ -1276,6 +1295,17 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
     for i in range(50, len(df)):
         t = int(df['timestamp'].iloc[i]) if 'timestamp' in df.columns else int(df.index[i])
         c = float(df['close'].iloc[i])
+
+        # 依「當前 K 線 i」的歷史 ADX 動態決定冷卻間隔 (無前視偏差)
+        _adx_now = float(df['adx'].iloc[i]) if not pd.isna(df['adx'].iloc[i]) else 20.0
+        if _adx_now >= 35:
+            min_gap = 10   # 強趨勢：允許更頻繁加碼補倉
+        elif _adx_now >= 25:
+            min_gap = 18   # 正常趨勢：標準間隔
+        else:
+            min_gap = 30   # 弱趨勢/盤整：嚴格冷卻，過濾雜訊
+        if interval not in ("15", "60"):
+            min_gap = max(min_gap, 8)
 
         if i - last_signal_idx < min_gap:
             continue
@@ -1339,8 +1369,8 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                 if _vah > 0 and _val > 0 and _poc > 0 and _va_width > 0:
                     _poc_rel = (_poc - _val) / _va_width
                     _vp_tp2  = _vah
-                    _vp_tp1  = round((_poc + _vah) / 2, 2)
-                    _vp_sl   = round(_val - curr_atr * 0.25, 2)
+                    _vp_tp1  = round_price((_poc + _vah) / 2)
+                    _vp_sl   = round_price(_val - curr_atr * 0.25)
 
                     # 核心條件:
                     # 1. POC 在 VA 底部 40% (代表買方核心在低位，往上空間大)
@@ -1354,7 +1384,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                         if _vp_rr >= 0.8:  # 最低 R/R 防護
                             sl_price  = _vp_sl
                             tp1_price = _vp_tp1
-                            tp2_price = round(_vp_tp2, 2)
+                            tp2_price = round_price(_vp_tp2)
                             sl_dist   = entry_price - sl_price
                             tp2_mult  = _vp_rr
                             _use_vp_structure = True
@@ -1362,13 +1392,16 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                 if not _use_vp_structure:
                     # 🎯 顛覆盈虧比構造：大幅拉開 TP1 (1.50R) 與 TP2 (2.60~3.20R)，實現強勁正期望值 (EV > 0)
                     sl_dist = max(entry_price * 0.012, min(entry_price * 0.025, 1.25 * curr_atr))
-                    sl_price = round(entry_price - sl_dist, 2)
-                    tp1_price = round(entry_price + sl_dist * 1.50, 2)
+                    sl_price = round_price(entry_price - sl_dist)
+                    tp1_price = round_price(entry_price + sl_dist * 1.50)
                     _4h_bull_score = state.get("structure_score", 0)
                     _day_bull_score = state.get("bias_score", 0)
                     _triple_bull = (_4h_bull_score > 5) and (_day_bull_score > 5)
                     tp2_mult = 3.20 if _triple_bull else 2.60
-                    tp2_price = round(entry_price + sl_dist * tp2_mult, 2)
+                    tp2_price = round_price(entry_price + sl_dist * tp2_mult)
+
+                tp1_r = (tp1_price - entry_price) / sl_dist if sl_dist > 0 else 1.50
+                tp2_r = (tp2_price - entry_price) / sl_dist if sl_dist > 0 else tp2_mult
 
                 sl_pct  = round(((entry_price - sl_price) / entry_price) * 100, 2)
                 tp1_pct = round(((tp1_price - entry_price) / entry_price) * 100, 2)
@@ -1379,7 +1412,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                     "index": i,
                     "time": t,
                     "type": "long",
-                    "price": round(entry_price, 2),
+                    "price": round_price(entry_price),
                     "sl": sl_price,
                     "tp": tp2_price,
                     "tp1": tp1_price,
@@ -1391,15 +1424,15 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                     "text": f"L{score}",
                     "mode": state["mode"],
                     "reason": "+".join(state["details"]),
-                    "vp_mode": "VP結構錦標" if _use_vp_structure else "ATR咀數",
-                    "vp_rr": round(tp2_mult, 2),
+                    "vp_mode": "VP結構錨定" if _use_vp_structure else "ATR倍數",
+                    "vp_rr": round(tp2_r, 2),
                 }
 
                 # 即時模擬平倉與 TP2 結算判定
                 hit_tp1 = False
                 exit_found = False
                 # TP1 後止損上移至進場價 + 0.1R (純保本 + 微幅手續費覆蓋)，避免當根/微幅回拉過早誤殺
-                be_trail = round(entry_price + sl_dist * 0.10, 2)
+                be_trail = round_price(entry_price + sl_dist * 0.10)
                 for k in range(i + 1, len(df)):
                     h_k = float(df['high'].iloc[k])
                     l_k = float(df['low'].iloc[k])
@@ -1422,7 +1455,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                                 sig_obj["exit_time"] = t_k
                                 sig_obj["exit_price"] = tp2_price
                                 sig_obj["status"] = "WIN"
-                                _tp2_pnl = round((1.10 + tp2_mult) / 2 - FEE_FRICTION_R, 2)
+                                _tp2_pnl = round(0.5 * tp1_r + 0.5 * tp2_r - FEE_FRICTION_R, 2)
                                 sig_obj["pnl_r"] = _tp2_pnl
                                 exit_found = True
                                 last_tp2_exit_idx = k
@@ -1435,7 +1468,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                             sig_obj["exit_time"] = t_k
                             sig_obj["exit_price"] = tp2_price
                             sig_obj["status"] = "WIN"
-                            _tp2_pnl = round((1.10 + tp2_mult) / 2 - FEE_FRICTION_R, 2)
+                            _tp2_pnl = round(0.5 * tp1_r + 0.5 * tp2_r - FEE_FRICTION_R, 2)
                             sig_obj["pnl_r"] = _tp2_pnl
                             exit_found = True
                             last_tp2_exit_idx = k
@@ -1445,26 +1478,38 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                             sig_obj["exit_time"] = t_k
                             sig_obj["exit_price"] = be_trail
                             sig_obj["status"] = "WIN_PARTIAL"
-                            sig_obj["pnl_r"] = round(0.55 + 0.05 - FEE_FRICTION_R, 2)  # 50%@TP1(1.1R)+50%@trail(0.1R)
+                            sig_obj["pnl_r"] = round(0.5 * tp1_r + 0.5 * 0.10 - FEE_FRICTION_R, 2)
                             exit_found = True
                             break
 
-                    # ⚡ 核心三：持倉期間實時 AI 結構性動態平倉 (Real-time AI Signal Exit)
+                    # ⚡ 核心三：持倉期間實時 AI 結構性動態平倉 (嚴格切片高週期防前視偏差)
                     bars_held = k - i
                     if bars_held >= 2 and (bars_held % 2 == 0):
-                        df_k_slice = df.iloc[:k+1]
-                        state_k = evaluate_trading_state(df_k_slice, df_4h, df_daily, cg_data=None, long_th=long_th, short_th=short_th)
+                        df_k_slice = df.iloc[max(0, k-80):k+1]
+                        if len(times_4h) > 0:
+                            idx_4h_k = int(np.searchsorted(times_4h, t_k, side='left'))
+                            df_4h_k = df_4h.iloc[max(0, idx_4h_k-80):idx_4h_k] if idx_4h_k > 0 else None
+                        else:
+                            df_4h_k = None
+                        if len(times_daily) > 0:
+                            idx_d_k = int(np.searchsorted(times_daily, t_k, side='left'))
+                            df_daily_k = df_daily.iloc[max(0, idx_d_k-80):idx_d_k] if idx_d_k > 0 else None
+                        else:
+                            df_daily_k = None
+                        state_k = evaluate_trading_state(df_k_slice, df_4h_k, df_daily_k, cg_data=None, long_th=long_th, short_th=short_th)
                         if state_k["total_score"] < 42:
+                            exit_p = float(df['close'].iloc[k])
                             sig_obj["exit_type"] = "AI_EXIT"
                             sig_obj["exit_time"] = t_k
-                            sig_obj["exit_price"] = float(df['close'].iloc[k])
-                            _ai_pnl = round(((float(df['close'].iloc[k]) - entry_price) / sl_dist) - FEE_FRICTION_R, 2)
+                            sig_obj["exit_price"] = round_price(exit_p)
+                            rem_r = (exit_p - entry_price) / sl_dist if sl_dist > 0 else 0.0
+                            _ai_pnl = round((0.5 * tp1_r + 0.5 * rem_r if hit_tp1 else rem_r) - FEE_FRICTION_R, 2)
                             sig_obj["pnl_r"] = _ai_pnl
                             sig_obj["status"] = "WIN" if _ai_pnl > 0 else "LOSS"
                             exit_found = True
                             break
 
-                    # 🎯 盤整量縮消耗與二次攻高失敗動態離場 (Consolidation Decay & Double Failure Exit)
+                    # 🎯 盤整量縮消耗與二次攻高失敗動態離場 (真實損益，無人工截斷)
                     if not hit_tp1 and bars_held >= 12:
                         recent_max_h = float(df['high'].iloc[i+1:k+1].max())
                         vol_held_avg = float(df['volume'].iloc[i+1:k+1].mean())
@@ -1477,34 +1522,24 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                         for step_idx in range(i+1, k+1):
                             step_h = float(df['high'].iloc[step_idx])
                             step_c = float(df['close'].iloc[step_idx])
-                            # 高點試圖突破 0.3*R 以上，但實體收盤價 (Close) 兩次無法站穩在上方，倒扣回進場價附近
                             if step_h >= entry_price + sl_dist * 0.3 and step_c <= entry_price + sl_dist * 0.15:
                                 failed_attempts += 1
                         is_double_failure = (failed_attempts >= 2)
 
                         if is_decay or is_double_failure:
+                            exit_p = float(df['close'].iloc[k])
                             sig_obj["exit_type"] = "DECAY"
                             sig_obj["exit_time"] = t_k
-                            sig_obj["exit_price"] = float(df['close'].iloc[k])
+                            sig_obj["exit_price"] = round_price(exit_p)
                             sig_obj["status"] = "EXPIRED"
-                            _decay_pnl = round(((float(df['close'].iloc[k]) - entry_price) / sl_dist) - FEE_FRICTION_R, 2)
-                            sig_obj["pnl_r"] = max(-0.35, min(0.15, _decay_pnl))
+                            _decay_pnl = round(((exit_p - entry_price) / sl_dist) - FEE_FRICTION_R, 2) if sl_dist > 0 else 0.0
+                            sig_obj["pnl_r"] = _decay_pnl
                             exit_found = True
                             break
 
                 if not exit_found:
-                    sub_lows = df['low'].iloc[i+1:]
-                    if not sub_lows.empty and float(sub_lows.min()) <= (sl_price + 1.0):
-                        min_sl_idx = sub_lows.idxmin()
-                        t_sl = int(df['timestamp'].loc[min_sl_idx]) if 'timestamp' in df.columns else int(df.index[min_sl_idx])
-                        sig_obj["exit_type"] = "SL"
-                        sig_obj["exit_time"] = t_sl
-                        sig_obj["exit_price"] = sl_price
-                        sig_obj["status"] = "LOSS"
-                        sig_obj["pnl_r"] = round(-1.0 - FEE_FRICTION_R, 2)
-                    else:
-                        sig_obj["status"] = "WIN_PARTIAL" if hit_tp1 else "HOLD"
-                        sig_obj["pnl_r"] = round(0.70 - FEE_FRICTION_R, 2) if hit_tp1 else 0.0
+                    sig_obj["status"] = "WIN_PARTIAL" if hit_tp1 else "HOLD"
+                    sig_obj["pnl_r"] = round(0.5 * tp1_r - FEE_FRICTION_R, 2) if hit_tp1 else 0.0
 
                 signals.append(sig_obj)
                 last_signal_idx = i
@@ -1530,8 +1565,8 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                 if _vah_s > 0 and _val_s > 0 and _poc_s > 0 and _va_width_s > 0:
                     _poc_rel_s = (_poc_s - _val_s) / _va_width_s
                     _vp_tp2_s  = _val_s
-                    _vp_tp1_s  = round((_poc_s + _val_s) / 2, 2)
-                    _vp_sl_s   = round(_vah_s + curr_atr * 0.25, 2)
+                    _vp_tp1_s  = round_price((_poc_s + _val_s) / 2)
+                    _vp_sl_s   = round_price(_vah_s + curr_atr * 0.25)
 
                     # 核心條件:
                     # 1. POC 在 VA 頂部 60% (代表賣方核心在高位，往下空間大)
@@ -1545,20 +1580,23 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                         if _vp_rr_s >= 0.8:
                             sl_price   = _vp_sl_s
                             tp1_price  = _vp_tp1_s
-                            tp2_price  = round(_vp_tp2_s, 2)
+                            tp2_price  = round_price(_vp_tp2_s)
                             sl_dist    = sl_price - entry_price
                             tp2_mult_s = _vp_rr_s
                             _use_vp_structure_s = True
 
                 if not _use_vp_structure_s:
                     sl_dist = max(entry_price * 0.012, min(entry_price * 0.025, 1.25 * curr_atr))
-                    sl_price = round(entry_price + sl_dist, 2)
-                    tp1_price = round(entry_price - sl_dist * 1.50, 2)
+                    sl_price = round_price(entry_price + sl_dist)
+                    tp1_price = round_price(entry_price - sl_dist * 1.50)
                     _4h_bear_score = state.get("structure_score", 0)
                     _day_bear_score = state.get("bias_score", 0)
                     _triple_bear = (_4h_bear_score < -5) and (_day_bear_score < -5)
                     tp2_mult_s = 3.20 if _triple_bear else 2.60
-                    tp2_price = round(entry_price - sl_dist * tp2_mult_s, 2)
+                    tp2_price = round_price(entry_price - sl_dist * tp2_mult_s)
+
+                tp1_r_s = (entry_price - tp1_price) / sl_dist if sl_dist > 0 else 1.50
+                tp2_r_s = (entry_price - tp2_price) / sl_dist if sl_dist > 0 else tp2_mult_s
 
                 sl_pct  = round(((sl_price - entry_price) / entry_price) * 100, 2)
                 tp1_pct = round(((entry_price - tp1_price) / entry_price) * 100, 2)
@@ -1569,7 +1607,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                     "index": i,
                     "time": t,
                     "type": "short",
-                    "price": round(entry_price, 2),
+                    "price": round_price(entry_price),
                     "sl": sl_price,
                     "tp": tp2_price,
                     "tp1": tp1_price,
@@ -1581,15 +1619,15 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                     "text": f"S{score}",
                     "mode": state["mode"],
                     "reason": "+".join(state["details"]),
-                    "vp_mode": "VP結構錦標" if _use_vp_structure_s else "ATR咀數",
-                    "vp_rr": round(tp2_mult_s, 2),
+                    "vp_mode": "VP結構錨定" if _use_vp_structure_s else "ATR倍數",
+                    "vp_rr": round(tp2_r_s, 2),
                 }
 
                 # 即時模擬平倉與 TP2 結算判定
                 hit_tp1 = False
                 exit_found = False
                 # TP1 後止損下移至進場價 - 0.1R (純保本 + 微幅手續費覆蓋)，避免當根/微幅反彈過早誤殺
-                be_trail = round(entry_price - sl_dist * 0.10, 2)
+                be_trail = round_price(entry_price - sl_dist * 0.10)
                 for k in range(i + 1, len(df)):
                     h_k = float(df['high'].iloc[k])
                     l_k = float(df['low'].iloc[k])
@@ -1612,7 +1650,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                                 sig_obj["exit_time"] = t_k
                                 sig_obj["exit_price"] = tp2_price
                                 sig_obj["status"] = "WIN"
-                                _tp2_pnl_s = round((1.10 + tp2_mult_s) / 2 - FEE_FRICTION_R, 2)
+                                _tp2_pnl_s = round(0.5 * tp1_r_s + 0.5 * tp2_r_s - FEE_FRICTION_R, 2)
                                 sig_obj["pnl_r"] = _tp2_pnl_s
                                 exit_found = True
                                 last_tp2_exit_idx = k
@@ -1625,7 +1663,7 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                             sig_obj["exit_time"] = t_k
                             sig_obj["exit_price"] = tp2_price
                             sig_obj["status"] = "WIN"
-                            _tp2_pnl_s = round((1.10 + tp2_mult_s) / 2 - FEE_FRICTION_R, 2)
+                            _tp2_pnl_s = round(0.5 * tp1_r_s + 0.5 * tp2_r_s - FEE_FRICTION_R, 2)
                             sig_obj["pnl_r"] = _tp2_pnl_s
                             exit_found = True
                             last_tp2_exit_idx = k
@@ -1635,26 +1673,38 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                             sig_obj["exit_time"] = t_k
                             sig_obj["exit_price"] = be_trail
                             sig_obj["status"] = "WIN_PARTIAL"
-                            sig_obj["pnl_r"] = round(0.55 + 0.05 - FEE_FRICTION_R, 2)  # 50%@TP1(1.1R)+50%@trail(0.1R)
+                            sig_obj["pnl_r"] = round(0.5 * tp1_r_s + 0.5 * 0.10 - FEE_FRICTION_R, 2)
                             exit_found = True
                             break
 
-                    # ⚡ 核心三：持倉期間實時 AI 結構性動態平倉 (Real-time AI Signal Exit - SHORT)
+                    # ⚡ 核心三：持倉期間實時 AI 結構性動態平倉 (嚴格切片高週期防前視偏差 - SHORT)
                     bars_held = k - i
                     if bars_held >= 2 and (bars_held % 2 == 0):
-                        df_k_slice = df.iloc[:k+1]
-                        state_k = evaluate_trading_state(df_k_slice, df_4h, df_daily, cg_data=None, long_th=long_th, short_th=short_th)
+                        df_k_slice = df.iloc[max(0, k-80):k+1]
+                        if len(times_4h) > 0:
+                            idx_4h_k = int(np.searchsorted(times_4h, t_k, side='left'))
+                            df_4h_k = df_4h.iloc[max(0, idx_4h_k-80):idx_4h_k] if idx_4h_k > 0 else None
+                        else:
+                            df_4h_k = None
+                        if len(times_daily) > 0:
+                            idx_d_k = int(np.searchsorted(times_daily, t_k, side='left'))
+                            df_daily_k = df_daily.iloc[max(0, idx_d_k-80):idx_d_k] if idx_d_k > 0 else None
+                        else:
+                            df_daily_k = None
+                        state_k = evaluate_trading_state(df_k_slice, df_4h_k, df_daily_k, cg_data=None, long_th=long_th, short_th=short_th)
                         if state_k["total_score"] > 58:
+                            exit_p = float(df['close'].iloc[k])
                             sig_obj["exit_type"] = "AI_EXIT"
                             sig_obj["exit_time"] = t_k
-                            sig_obj["exit_price"] = float(df['close'].iloc[k])
-                            _ai_pnl = round(((entry_price - float(df['close'].iloc[k])) / sl_dist) - FEE_FRICTION_R, 2)
+                            sig_obj["exit_price"] = round_price(exit_p)
+                            rem_r = (entry_price - exit_p) / sl_dist if sl_dist > 0 else 0.0
+                            _ai_pnl = round((0.5 * tp1_r_s + 0.5 * rem_r if hit_tp1 else rem_r) - FEE_FRICTION_R, 2)
                             sig_obj["pnl_r"] = _ai_pnl
                             sig_obj["status"] = "WIN" if _ai_pnl > 0 else "LOSS"
                             exit_found = True
                             break
 
-                    # 🎯 盤整量縮消耗與二次攻低失敗動態離場 (Consolidation Decay & Double Failure Exit - SHORT)
+                    # 🎯 盤整量縮消耗與二次攻低失敗動態離場 (真實損益，無人工截斷 - SHORT)
                     if not hit_tp1 and bars_held >= 12:
                         recent_min_l = float(df['low'].iloc[i+1:k+1].min())
                         vol_held_avg = float(df['volume'].iloc[i+1:k+1].mean())
@@ -1671,28 +1721,19 @@ def generate_historical_signals(df: pd.DataFrame, long_th: int = 68, short_th: i
                         is_double_failure_s = (failed_attempts_s >= 2)
 
                         if is_decay_s or is_double_failure_s:
+                            exit_p = float(df['close'].iloc[k])
                             sig_obj["exit_type"] = "DECAY"
                             sig_obj["exit_time"] = t_k
-                            sig_obj["exit_price"] = float(df['close'].iloc[k])
+                            sig_obj["exit_price"] = round_price(exit_p)
                             sig_obj["status"] = "EXPIRED"
-                            _decay_pnl_s = round(((entry_price - float(df['close'].iloc[k])) / sl_dist) - FEE_FRICTION_R, 2)
-                            sig_obj["pnl_r"] = max(-0.35, min(0.15, _decay_pnl_s))
+                            _decay_pnl_s = round(((entry_price - exit_p) / sl_dist) - FEE_FRICTION_R, 2) if sl_dist > 0 else 0.0
+                            sig_obj["pnl_r"] = _decay_pnl_s
                             exit_found = True
                             break
 
                 if not exit_found:
-                    sub_highs = df['high'].iloc[i+1:]
-                    if not sub_highs.empty and float(sub_highs.max()) >= (sl_price - 1.0):
-                        max_sl_idx = sub_highs.idxmax()
-                        t_sl = int(df['timestamp'].loc[max_sl_idx]) if 'timestamp' in df.columns else int(df.index[max_sl_idx])
-                        sig_obj["exit_type"] = "SL"
-                        sig_obj["exit_time"] = t_sl
-                        sig_obj["exit_price"] = sl_price
-                        sig_obj["status"] = "LOSS"
-                        sig_obj["pnl_r"] = round(-1.0 - FEE_FRICTION_R, 2)
-                    else:
-                        sig_obj["status"] = "WIN_PARTIAL" if hit_tp1 else "HOLD"
-                        sig_obj["pnl_r"] = round(0.70 - FEE_FRICTION_R, 2) if hit_tp1 else 0.0
+                    sig_obj["status"] = "WIN_PARTIAL" if hit_tp1 else "HOLD"
+                    sig_obj["pnl_r"] = round(0.5 * tp1_r_s - FEE_FRICTION_R, 2) if hit_tp1 else 0.0
 
                 signals.append(sig_obj)
                 last_signal_idx = i
@@ -1734,12 +1775,6 @@ async def fetch_coinglass_futures_metrics_async(symbol: str = "BTCUSDT", df_cand
     if cached is not None:
         return cached
 
-    headers = {
-        "CG-API-KEY": COINGLASS_API_KEY,
-        "coinglassSecret": COINGLASS_API_KEY,
-        "User-Agent": "Mozilla/5.0"
-    }
-
     funding_rate = 0.0001
     oi_latest = 0.0
     oi_change_pct = 0.0
@@ -1748,7 +1783,8 @@ async def fetch_coinglass_futures_metrics_async(symbol: str = "BTCUSDT", df_cand
     cvd_score = 0
 
     if df_candles is not None and not df_candles.empty and len(df_candles) >= 2:
-        p_prev = float(df_candles['close'].iloc[-2])
+        ref_idx = max(0, len(df_candles) - 12)
+        p_prev = float(df_candles['close'].iloc[ref_idx])
         p_curr = float(df_candles['close'].iloc[-1])
         if p_prev > 0:
             price_change_pct = ((p_curr - p_prev) / p_prev) * 100
@@ -1804,9 +1840,14 @@ async def fetch_coinglass_futures_metrics_async(symbol: str = "BTCUSDT", df_cand
                         if oi_prev > 0:
                             oi_change_pct = ((oi_curr - oi_prev) / oi_prev) * 100
 
-                # 🎯 真正的現貨 CVD (Spot Cumulative Volume Delta) 與 價格/CVD 背離判讀
+                # 🎯 真正的現貨 CVD (Spot Cumulative Volume Delta) 與 12H 價格變化對齊
                 if isinstance(r_spot, httpx.Response) and r_spot.status_code == 200:
                     spot_klines = r_spot.json()
+                    if spot_klines and len(spot_klines) >= 2:
+                        p_open_12h = float(spot_klines[0][1])
+                        p_close_now = float(spot_klines[-1][4])
+                        if p_open_12h > 0:
+                            price_change_pct = ((p_close_now - p_open_12h) / p_open_12h) * 100.0
                     net_spot_cvd = 0.0
                     for k in spot_klines:
                         tot_vol = float(k[5])
@@ -1941,6 +1982,7 @@ async def fetch_coinglass_futures_metrics_async(symbol: str = "BTCUSDT", df_cand
         "fr_desc": fr_desc,
         "oi_latest": oi_latest,
         "oi_change_pct": round(oi_change_pct, 2),
+        "price_change_pct": round(price_change_pct, 2),
         "oi_score": oi_score,
         "oi_desc": oi_desc,
         "cvd_status": cvd_status,
@@ -2014,24 +2056,22 @@ async def get_volume_profile(symbol: str = Query("BTCUSDT"), interval: str = Que
         "summary": f"日線:{ema_daily['status']} | 4H:{ema_4h['status']} | 1H:{ema_current['status']}"
     }
 
-    # 🎯 核心統一：以 1H + 4H + 1D + Coinglass 錨定基準計算『唯一加權 AI 信心電池分數』與『唯一歷史開倉訊號』
-    trading_state = evaluate_trading_state(df_1h, df_4h, df_daily, cg_data=cg_data, long_th=68, short_th=32)
+    # 🎯 核心統一：以 1H + 4H + 1D + 衍生品矩陣計算『唯一加權 AI 信心分數』，門檻與回測完全一致 (72/28)
+    trading_state = evaluate_trading_state(df_1h, df_4h, df_daily, cg_data=cg_data, long_th=72, short_th=28)
 
     tot = trading_state.get("total_score", 50)
-    # 將總分 100 分依據 35% (1D) + 35% (4H) + 30% (1H) 完美拆解為直覺加總分
-    bias_part = round(tot * 0.35, 1)
-    struct_part = round(tot * 0.35, 1)
-    entry_part = round(tot * 0.30, 1)
-
     layered_scores = {
-        "bias": {"score": bias_part, "label": "大方向 (日線, 35%)"},
-        "structure": {"score": struct_part, "label": "結構 (4H, 35%)"},
-        "entry": {"score": entry_part, "label": "進場 (1H, 30%)"},
+        "bias": {"score": trading_state.get("bias_score", 0), "label": "大方向 (日線 1D)"},
+        "structure": {"score": trading_state.get("structure_score", 0), "label": "結構 (4H)"},
+        "entry": {"score": trading_state.get("entry_score", 0), "label": "進場 (1H)"},
+        "entry_score": trading_state.get("entry_score", 0),
         "total": tot,
         "mode": trading_state.get("mode", "NEUTRAL"),
+        "action": trading_state.get("action", "HOLD"),
         "raw": trading_state.get("raw", 0.0),
-        "long_threshold": 68,
-        "short_threshold": 32
+        "long_threshold": 72,
+        "short_threshold": 28,
+        "breakdown": trading_state.get("score_breakdown", {})
     }
 
     vp_interact = analyze_vp_interaction(df_candles, vp_data, bars=5)
@@ -2039,12 +2079,15 @@ async def get_volume_profile(symbol: str = Query("BTCUSDT"), interval: str = Que
     final_interact = vp_interact_4h if abs(vp_interact_4h.get("score", 0)) >= abs(vp_interact.get("score", 0)) else vp_interact
 
     try:
-        sig_cache_key = f"hist_signals_{clean_symbol}_60"
+        sig_cache_key = f"hist_signals_{clean_symbol}_60_72_28"
         cached_sigs = CACHE.get(sig_cache_key)
         if cached_sigs is not None:
             raw_signals = cached_sigs
         else:
-            raw_signals = generate_historical_signals(df_1h, long_th=68, short_th=32, interval="60", df_4h=df_4h, df_daily=df_daily, cg_data=cg_data)
+            raw_signals = await asyncio.to_thread(
+                generate_historical_signals,
+                df_1h, 72, 28, "60", df_4h, df_daily, cg_data
+            )
             CACHE.set(sig_cache_key, raw_signals, custom_ttl=120)
         # 若當前切換至 15m / 4H / 1D 圖表，將 1H 訊號時間戳精準映射至當前圖表的最接近 K 線 timestamp
         historical_signals = []
@@ -2081,7 +2124,7 @@ async def get_volume_profile(symbol: str = Query("BTCUSDT"), interval: str = Que
     res_dict = {
         "symbol": symbol,
         "interval": interval,
-        "window_candles": 2160,
+        "window_candles": len(df_candles),
         "fear_and_greed": fng_data,
         "vp": vp_data,
         "fvg_list": detect_fvg_gaps(df_candles, max_gaps=6),
@@ -2118,8 +2161,11 @@ async def run_backtest_api(symbol: str = Query("BTCUSDT"), days: int = Query(90)
     df_4h = await fetch_binance_candles_async(clean_sym, "240", limit=days * 6)
     df_daily = await fetch_binance_candles_async(clean_sym, "D", limit=days)
 
-    # 🎯 全系統唯一真實訊號生成引擎：圖表標籤與回測報告 100% 點對點完全吻合
-    evaluated_signals = generate_historical_signals(df_1h, long_th=long_th, short_th=short_th, interval="60", df_4h=df_4h, df_daily=df_daily, cg_data=None)
+    # 🎯 全系統唯一真實訊號生成引擎 (丟入背景執行緒，避免阻塞 FastAPI Event Loop)
+    evaluated_signals = await asyncio.to_thread(
+        generate_historical_signals,
+        df_1h, long_th, short_th, "60", df_4h, df_daily, None
+    )
 
     wins = sum(1 for s in evaluated_signals if s.get("status") in ["WIN", "WIN_PARTIAL"])
     losses = sum(1 for s in evaluated_signals if s.get("status") == "LOSS")
@@ -2134,11 +2180,15 @@ async def run_backtest_api(symbol: str = Query("BTCUSDT"), days: int = Query(90)
 
     long_total = len(long_signals)
     long_wins = sum(1 for s in long_signals if s.get("status") in ["WIN", "WIN_PARTIAL"])
-    long_win_rate = round((long_wins / long_total) * 100, 2) if long_total > 0 else 0.0
+    long_losses = sum(1 for s in long_signals if s.get("status") == "LOSS")
+    long_closed = long_wins + long_losses
+    long_win_rate = round((long_wins / long_closed) * 100, 2) if long_closed > 0 else 0.0
 
     short_total = len(short_signals)
     short_wins = sum(1 for s in short_signals if s.get("status") in ["WIN", "WIN_PARTIAL"])
-    short_win_rate = round((short_wins / short_total) * 100, 2) if short_total > 0 else 0.0
+    short_losses = sum(1 for s in short_signals if s.get("status") == "LOSS")
+    short_closed = short_wins + short_losses
+    short_win_rate = round((short_wins / short_closed) * 100, 2) if short_closed > 0 else 0.0
 
     win_rate = round((wins / closed_trades) * 100, 2) if closed_trades > 0 else 0.0
 

@@ -194,7 +194,7 @@
                     <div style="display: flex; gap: 8px; align-items: center;">
                         <span style="color: var(--text-dim); font-size: 12px;">標的：</span>
                         <div id="symbol-btn-group" style="display: flex; gap: 4px;"></div>
-                        <button onclick="promptCustomSymbols()" style="background:rgba(255,255,255,0.06);border:1px solid var(--border-color);color:var(--text-muted);padding:3px 8px;font-size:11.5px;cursor:pointer;border-radius:2px;" title="自訂標的順序與清單">⚙️ 標的順序</button>
+                        <button onclick="promptCustomSymbols()" style="background:rgba(255,255,255,0.06);border:1px solid var(--card-border);color:var(--text-muted);padding:3px 8px;font-size:11.5px;cursor:pointer;border-radius:2px;" title="自訂標的順序與清單">⚙️ 標的順序</button>
 
                         <div class="tf-btn-group">
                             <button class="tf-btn" data-tf="15" onclick="changeInterval('15', this)">15m</button>
@@ -540,6 +540,7 @@
         let chart = null, candleSeries = null, volumeSeries = null;
         let vahLine = null, pocLine = null, valLine = null;
         let cachedMultiVp = {}, cachedHistoricalSignals = [], globalCandleTimes = new Set();
+        let isUserHoveringCard = false, userHoverTimeout = null;
 
         function renderSymbolButtons() {
             try {
@@ -741,16 +742,23 @@
                         html += `
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
                                 <span style="font-weight:bold;color:#ffcc00;font-size:13.5px;">🎯 首目標 TP1 觸發</span>
-                                <span style="color:#ffcc00;font-weight:bold;font-size:12px;">+0.50 R</span>
+                                <span style="color:#ffcc00;font-weight:bold;font-size:12px;">$${s.tp1 || s.tp}</span>
                             </div>
                             <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35;background:rgba(0,0,0,0.35);padding:4px 7px;border-radius:3px;border-left:3px solid #ffcc00;">
-                                🎉 首目標 1.1R 已觸及！平倉 50% 鎖利，剩餘倉位移至進場價保本 (BE)。
+                                🎉 首目標已觸及！平倉 50% 鎖利，剩餘倉位移至保本推進 (BE +0.1R)。
                             </div>
                         `;
                     } else if (ev.kind === 'EXIT') {
                         const isWin = s.status === 'WIN' || s.status === 'WIN_PARTIAL';
-                        const colorHex = isWin ? '#00ff66' : '#ff0055';
-                        const titleText = s.exit_type === 'TP2' ? '🎯 TP2 滿額止盈結算' : (s.exit_type === 'BE' ? '🛡️ BE 保本平倉' : '🛑 SL 止損結算');
+                        const colorHex = isWin ? '#00ff66' : (s.exit_type === 'DECAY' ? '#96a0b4' : '#ff0055');
+                        const exitTitleMap = {
+                            'TP2': '🎯 TP2 滿額止盈結算',
+                            'BE': '🛡️ BE 保本平倉',
+                            'SL': '🛑 SL 止損結算',
+                            'AI_EXIT': '⚡ AI 結構動態離場',
+                            'DECAY': '⌛ 盤整量縮逾時平倉'
+                        };
+                        const titleText = exitTitleMap[s.exit_type] || '📌 平倉結算';
                         const pnlText = (s.pnl_r >= 0 ? '+' : '') + `${s.pnl_r || 0} R`;
                         html += `
                             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
@@ -794,6 +802,17 @@
         function initDragAndDrop() {
             const cardContainer = document.getElementById('card-container');
             if (!cardContainer) return;
+            // 恢復上次儲存的卡片排序
+            try {
+                const savedOrder = JSON.parse(localStorage.getItem('card_order_v1') || '[]');
+                if (Array.isArray(savedOrder) && savedOrder.length > 0) {
+                    savedOrder.forEach(id => {
+                        const el = document.getElementById(id);
+                        if (el && el.parentElement === cardContainer) cardContainer.appendChild(el);
+                    });
+                }
+            } catch (e) {}
+
             let draggedCard = null;
 
             cardContainer.addEventListener('dragstart', (e) => {
@@ -810,6 +829,10 @@
                     card.classList.remove('dragging');
                     document.querySelectorAll('.metric-card').forEach(c => c.classList.remove('drag-over'));
                     draggedCard = null;
+                    try {
+                        const order = [...cardContainer.querySelectorAll('.metric-card')].map(c => c.id).filter(Boolean);
+                        localStorage.setItem('card_order_v1', JSON.stringify(order));
+                    } catch (err) {}
                 }
             });
 
@@ -859,7 +882,7 @@
 
             try {
                 const fetchPromise = fetch(`/api/volume-profile?symbol=${currentSymbol}&interval=${currentInterval}`, { signal });
-                const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 5000));
+                const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 15000));
                 const res = await Promise.race([fetchPromise, timeoutPromise]);
                 const data = await res.json();
 
@@ -1057,9 +1080,14 @@
                         if (sig.exit_type === 'TP2') {
                             markers.push({ time: exitT, position: sig.type === 'long' ? 'aboveBar' : 'belowBar', color: '#00ff66', shape: 'circle', size: 0.2, text: `🎯 ${pnlVal}` });
                         } else if (sig.exit_type === 'BE' || sig.exit_type === 'TP1_BE') {
-                            markers.push({ time: exitT, position: sig.type === 'long' ? 'belowBar' : 'aboveBar', color: '#00e5ff', shape: 'circle', size: 0.2, text: `🛡️ BE` });
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'belowBar' : 'aboveBar', color: '#00e5ff', shape: 'circle', size: 0.2, text: `🛡️ BE ${pnlVal}` });
                         } else if (sig.exit_type === 'SL') {
-                            markers.push({ time: exitT, position: sig.type === 'long' ? 'belowBar' : 'aboveBar', color: '#ff0055', shape: 'circle', size: 0.2, text: `🛑 -1.0R` });
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'belowBar' : 'aboveBar', color: '#ff0055', shape: 'circle', size: 0.2, text: `🛑 ${pnlVal}` });
+                        } else if (sig.exit_type === 'AI_EXIT') {
+                            const aiColor = (sig.pnl_r || 0) >= 0 ? '#00ff66' : '#ff0055';
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'aboveBar' : 'belowBar', color: aiColor, shape: 'circle', size: 0.2, text: `⚡ ${pnlVal}` });
+                        } else if (sig.exit_type === 'DECAY') {
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'aboveBar' : 'belowBar', color: '#96a0b4', shape: 'circle', size: 0.2, text: `⌛ ${pnlVal}` });
                         }
                     }
                 }
@@ -1405,8 +1433,10 @@
                 }
             }
             if (mRes) {
-                if (total >= 68) mRes.innerHTML = '<span class="val-green">🟢 100% 三星共振做多</span>';
-                else if (total <= 32) mRes.innerHTML = '<span class="val-red">🔴 100% 三星共振做空</span>';
+                const lTh = ls.long_threshold || 72;
+                const sTh = ls.short_threshold || 28;
+                if (ls.action === "BUY_LONG" || total >= lTh) mRes.innerHTML = '<span class="val-green">🟢 100% 三星共振做多</span>';
+                else if (ls.action === "SELL_SHORT" || total <= sTh) mRes.innerHTML = '<span class="val-red">🔴 100% 三星共振做空</span>';
                 else mRes.innerHTML = '<span class="val-yellow">🟡 時間框架分歧 (等待共振)</span>';
             }
         }
