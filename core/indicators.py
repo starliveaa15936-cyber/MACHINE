@@ -325,60 +325,48 @@ def analyze_vp_interaction(df: pd.DataFrame, vp: dict, bars: int = 5, level_name
     upper_wick_ratio = (h - body_top) / range_hl
     lower_wick_ratio = (body_bot - l) / range_hl
 
-    is_bear_trap_poc = (prev_c < poc - tol * 0.2) and (c >= poc + tol * 0.15)
-    is_bull_trap_poc = (prev_c > poc + tol * 0.2) and (c <= poc - tol * 0.15)
-
     score = 0
     details = []
     prefix = f"{level_name} " if level_name else ""
 
-    if is_bear_trap_poc:
+    def is_vah_rejection():
+        return (h >= vah - tol * 0.25) and (c <= vah) and (upper_wick_ratio >= 0.30) and (((c - l) / range_hl) <= 0.45)
+
+    def is_val_support_hold():
+        return (l <= val + tol * 0.25) and (c >= val) and ((lower_wick_ratio >= 0.20) or (c > o and (c - o) >= range_hl * 0.45))
+
+    def is_poc_rejection():
+        return (h >= poc - tol * 0.25) and (c <= poc) and (upper_wick_ratio >= 0.30) and (((c - l) / range_hl) <= 0.45)
+
+    def is_poc_support_hold():
+        return (l <= poc + tol * 0.25) and (c >= poc) and ((lower_wick_ratio >= 0.18) or (c > o and (c - o) >= range_hl * 0.40))
+
+    has_support = False
+    if is_val_support_hold():
         score += 22
-        details.append(f"{prefix}POC假跌破誘空收復(+22)")
-    elif is_bull_trap_poc:
+        details.append(f"{prefix}VAL回踩強勢彈升(+22)")
+        has_support = True
+    elif is_poc_support_hold():
+        score += 22
+        details.append(f"{prefix}POC回踩支撐彈升(+22)")
+        has_support = True
+
+    if is_poc_rejection():
         score -= 22
-        details.append(f"{prefix}POC假突破誘多拉回(-22)")
-    else:
-        is_confirmed_breakdown_poc = (c < poc - tol * 0.3) and (prev_c < poc - tol * 0.15)
+        details.append(f"{prefix}POC上影線拒絕(-22)")
+    elif is_vah_rejection():
+        score -= 22
+        details.append(f"{prefix}VAH上影線拒絕壓回(-22)")
 
-        def is_vah_rejection():
-            return (h >= vah - tol * 0.25) and (c <= vah) and (upper_wick_ratio >= 0.30) and (((c - l) / range_hl) <= 0.45)
-
-        def is_val_support_hold():
-            return (l <= val + tol * 0.25) and (c >= val) and ((lower_wick_ratio >= 0.20) or (c > o and (c - o) >= range_hl * 0.45))
-
-        def is_poc_rejection():
-            return (h >= poc - tol * 0.25) and (c <= poc) and (upper_wick_ratio >= 0.30) and (((c - l) / range_hl) <= 0.45)
-
-        def is_poc_support_hold():
-            return (l <= poc + tol * 0.25) and (c >= poc) and ((lower_wick_ratio >= 0.18) or (c > o and (c - o) >= range_hl * 0.40))
-
-        has_support = False
-        if is_val_support_hold():
-            score += 22
-            details.append(f"{prefix}VAL回踩強勢彈升(+22)")
-            has_support = True
-        elif is_poc_support_hold():
-            score += 22
-            details.append(f"{prefix}POC回踩支撐彈升(+22)")
-            has_support = True
-
-        if is_poc_rejection():
-            score -= 22
-            details.append(f"{prefix}POC上影線拒絕(-22)")
-        elif is_vah_rejection():
-            score -= 22
-            details.append(f"{prefix}VAH上影線拒絕壓回(-22)")
-
-        if not has_support:
-            is_breakdown_val = (c < val - tol * 0.25) and (prev_c < val - tol * 0.10)
-            is_breakout_vah = (c > vah + tol * 0.25) and (prev_c > vah + tol * 0.10)
-            if is_breakdown_val:
-                score -= 18
-                details.append(f"{prefix}雙K跌破VAL(-18)")
-            elif is_breakout_vah:
-                score += 18
-                details.append(f"{prefix}雙K突破VAH(+18)")
+    if not has_support:
+        is_breakdown_val = (c < val - tol * 0.25) and (prev_c < val - tol * 0.10)
+        is_breakout_vah = (c > vah + tol * 0.25) and (prev_c > vah + tol * 0.10)
+        if is_breakdown_val:
+            score -= 18
+            details.append(f"{prefix}雙K跌破VAL(-18)")
+        elif is_breakout_vah:
+            score += 18
+            details.append(f"{prefix}雙K突破VAH(+18)")
 
     score = max(-25, min(25, score))
     signal = "bullish" if score > 0 else ("bearish" if score < 0 else "none")

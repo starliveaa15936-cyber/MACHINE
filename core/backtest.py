@@ -245,7 +245,7 @@ def generate_historical_signals(
                     exit_found, exit_bar_idx = True, k
                     break
 
-            # 盤整消耗逾時：滿 24 小時且「當下仍困在未突破區 (< 0.40R)」才允許觸發，絕不砍殺已成功突破獲利的單
+            # 盤整消耗逾時：滿 24 小時且「當下仍困在未突破區 (< 0.40R)」主動平倉，避免死魚單最終演變成 -1.1R 滿額止損
             if not hit_tp1 and bars_held >= 24:
                 exit_p_now = float(df["close"].iloc[k])
                 curr_r_now = ((exit_p_now - entry_price) if is_long else (entry_price - exit_p_now)) / sl_dist if sl_dist > 0 else 0.0
