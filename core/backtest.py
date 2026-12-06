@@ -32,6 +32,8 @@ def generate_historical_signals(
         df["ema20"] = calculate_ema(df["close"], 20)
     if "ema50" not in df.columns:
         df["ema50"] = calculate_ema(df["close"], 50)
+    if "ema200" not in df.columns:
+        df["ema200"] = calculate_ema(df["close"], 200)
     if "atr" not in df.columns:
         df["atr"] = calculate_atr(df, 14)
     if "adx" not in df.columns:
@@ -45,6 +47,8 @@ def generate_historical_signals(
             df_4h["ema20"] = calculate_ema(df_4h["close"], 20)
         if "ema50" not in df_4h.columns:
             df_4h["ema50"] = calculate_ema(df_4h["close"], 50)
+        if "ema200" not in df_4h.columns:
+            df_4h["ema200"] = calculate_ema(df_4h["close"], 200)
 
     if df_daily is not None and not df_daily.empty:
         df_daily = df_daily.copy()
@@ -54,9 +58,12 @@ def generate_historical_signals(
             df_daily["ema20"] = calculate_ema(df_daily["close"], 20)
         if "ema50" not in df_daily.columns:
             df_daily["ema50"] = calculate_ema(df_daily["close"], 50)
+        if "ema200" not in df_daily.columns:
+            df_daily["ema200"] = calculate_ema(df_daily["close"], 200)
 
     signals = []
     last_signal_idx = -999
+    active_exit_idx = -1  # 單倉位鎖定：上一筆未平倉前嚴禁重疊開倉或反向雙開
     last_signal_type = None
     last_signal_price = 0.0
     last_tp2_exit_idx = -999
@@ -86,6 +93,10 @@ def generate_historical_signals(
         min_gap = 10 if adx_now >= 35 else (18 if adx_now >= 25 else 30)
         if interval not in ("15", "60"):
             min_gap = max(min_gap, 8)
+
+        # 單倉位紀律：上一筆持倉尚未平倉前，不允許重疊開倉
+        if i <= active_exit_idx:
+            continue
 
         if i - last_signal_idx < min_gap:
             continue
@@ -181,6 +192,7 @@ def generate_historical_signals(
 
         hit_tp1 = False
         exit_found = False
+        exit_bar_idx = len(df) - 1
         be_trail = round_price(entry_price + sl_dist * 0.10) if is_long else round_price(entry_price - sl_dist * 0.10)
 
         for k in range(i + 1, len(df)):
@@ -195,25 +207,26 @@ def generate_historical_signals(
             if not hit_tp1:
                 if hit_sl:
                     sig_obj.update({"exit_type": "SL", "exit_time": t_k, "exit_price": sl_price, "status": "LOSS", "pnl_r": round(-1.0 - FEE_FRICTION_R, 2)})
-                    exit_found = True
+                    exit_found, exit_bar_idx = True, k
                     break
                 elif hit_t1:
                     hit_tp1 = True
                     sig_obj["tp1_time"] = t_k
                     if hit_t2:
                         sig_obj.update({"exit_type": "TP2", "exit_time": t_k, "exit_price": tp2_price, "status": "WIN", "pnl_r": round(0.5 * tp1_r + 0.5 * tp2_r - FEE_FRICTION_R, 2)})
-                        exit_found = True
+                        exit_found, exit_bar_idx = True, k
                         last_tp2_exit_idx = k
                         break
             else:
-                if hit_t2:
-                    sig_obj.update({"exit_type": "TP2", "exit_time": t_k, "exit_price": tp2_price, "status": "WIN", "pnl_r": round(0.5 * tp1_r + 0.5 * tp2_r - FEE_FRICTION_R, 2)})
-                    exit_found = True
-                    last_tp2_exit_idx = k
-                    break
-                elif hit_be:
+                # 保守結算原則：同根 K 線若同時觸及 BE 與 TP2，優先判 BE 避免樂觀偏差
+                if hit_be:
                     sig_obj.update({"exit_type": "BE", "exit_time": t_k, "exit_price": be_trail, "status": "WIN_PARTIAL", "pnl_r": round(0.5 * tp1_r + 0.5 * 0.10 - FEE_FRICTION_R, 2)})
-                    exit_found = True
+                    exit_found, exit_bar_idx = True, k
+                    break
+                elif hit_t2:
+                    sig_obj.update({"exit_type": "TP2", "exit_time": t_k, "exit_price": tp2_price, "status": "WIN", "pnl_r": round(0.5 * tp1_r + 0.5 * tp2_r - FEE_FRICTION_R, 2)})
+                    exit_found, exit_bar_idx = True, k
+                    last_tp2_exit_idx = k
                     break
 
             bars_held = k - i
@@ -227,7 +240,7 @@ def generate_historical_signals(
                     rem_r = ((exit_p - entry_price) if is_long else (entry_price - exit_p)) / sl_dist if sl_dist > 0 else 0.0
                     ai_pnl = round((0.5 * tp1_r + 0.5 * rem_r if hit_tp1 else rem_r) - FEE_FRICTION_R, 2)
                     sig_obj.update({"exit_type": "AI_EXIT", "exit_time": t_k, "exit_price": round_price(exit_p), "pnl_r": ai_pnl, "status": "WIN" if ai_pnl > 0 else "LOSS"})
-                    exit_found = True
+                    exit_found, exit_bar_idx = True, k
                     break
 
             if not hit_tp1 and bars_held >= 12:
@@ -244,7 +257,7 @@ def generate_historical_signals(
                     exit_p = float(df["close"].iloc[k])
                     decay_pnl = round((((exit_p - entry_price) if is_long else (entry_price - exit_p)) / sl_dist) - FEE_FRICTION_R, 2) if sl_dist > 0 else 0.0
                     sig_obj.update({"exit_type": "DECAY", "exit_time": t_k, "exit_price": round_price(exit_p), "status": "EXPIRED", "pnl_r": decay_pnl})
-                    exit_found = True
+                    exit_found, exit_bar_idx = True, k
                     break
 
         if not exit_found:
@@ -253,6 +266,7 @@ def generate_historical_signals(
 
         signals.append(sig_obj)
         last_signal_idx = i
+        active_exit_idx = exit_bar_idx
         last_signal_type = "long" if is_long else "short"
         last_signal_price = entry_price
 

@@ -44,8 +44,8 @@ async def get_volume_profile(symbol: str = Query("BTCUSDT"), interval: str = Que
     df_candles, df_15m, df_4h, df_daily, df_w, fng_data, cg_data = await asyncio.gather(
         fetch_binance_candles_async(clean_symbol, interval, limit=limit),
         fetch_binance_candles_async(clean_symbol, "15", 300),
-        fetch_binance_candles_async(clean_symbol, "240", 300),
-        fetch_binance_candles_async(clean_symbol, "D", 180),
+        fetch_binance_candles_async(clean_symbol, "240", 400),
+        fetch_binance_candles_async(clean_symbol, "D", 300),
         fetch_binance_candles_async(clean_symbol, "W", 100),
         fetch_fear_and_greed_async(),
         fetch_derivatives_metrics_async(clean_symbol),
@@ -185,10 +185,11 @@ async def run_backtest_api(
     long_th = int(long_th)
     short_th = int(short_th)
 
+    # 額外多拉 220 根高週期緩衝，確保回測第 1 天即具備完整的 200 期 EMA 暖機
     df_1h, df_4h, df_daily = await asyncio.gather(
         fetch_binance_candles_async(clean_sym, "60", limit=days * 24),
-        fetch_binance_candles_async(clean_sym, "240", limit=days * 6),
-        fetch_binance_candles_async(clean_sym, "D", limit=days),
+        fetch_binance_candles_async(clean_sym, "240", limit=max(days * 6 + 220, 400)),
+        fetch_binance_candles_async(clean_sym, "D", limit=max(days + 220, 300)),
     )
     if df_1h.empty or len(df_1h) < 60:
         return {"error": f"無法獲取 {clean_sym} 的 K 線數據"}

@@ -134,18 +134,18 @@ def evaluate_trading_state(
         vp_pts *= 1.33
         rsi_pts *= 1.33
 
-    # 月相情緒微調 (使用當前 K 線時間戳避免回測前視偏差)
+    # 月相僅作為純觀測輔助參考 (0% 決策權重，絕不汙染量化開倉分數)
     bar_ts = None
     if "timestamp" in df_candles.columns and not pd.isna(df_candles["timestamp"].iloc[-1]):
         bar_ts = float(df_candles["timestamp"].iloc[-1])
     elif "time" in df_candles.columns and not pd.isna(df_candles["time"].iloc[-1]):
         bar_ts = float(df_candles["time"].iloc[-1])
     lunar_data = calculate_lunar_phase(ts=bar_ts, df=df_candles)
-    lunar_pts = (lunar_data.get("lunar_score", 0) / 7.0) * 5.0
-    lunar_data["lunar_pts"] = round(lunar_pts, 1)
+    lunar_pts = 0.0
+    lunar_data["lunar_pts"] = 0.0
 
     # 核心二：多空對稱軟性衰減 (向 50 中性收斂)
-    raw_offset = ema_pts + rsi_pts + vp_pts + cg_pts + lunar_pts
+    raw_offset = ema_pts + rsi_pts + vp_pts + cg_pts
     damp_mult = 1.0
     if adx_val < 14.0:
         damp_mult *= 0.70
@@ -179,13 +179,21 @@ def evaluate_trading_state(
     if action == "SELL_SHORT" and is_bear_reversal and not (is_rejection_rev and ema_daily.get("score", 0) < 15):
         action, mode = "HOLD", "REVERSAL_QUALITY_GUARD (逆勢反轉空單缺乏壓力拒絕)"
 
-    # 1. 多空對稱 HTF 大週期過濾器
-    if is_htf_bear and action == "BUY_LONG" and not is_bull_reversal:
-        action, mode, total_score = "HOLD", "HTF_FILTERED (大週期空頭攔截順勢多)", min(61, total_score)
-
+    # 1. 100% 多空對稱 HTF 大週期過濾器 (只要 4H 或日線任一反向，嚴禁順勢逆大盤開倉)
+    is_either_htf_bear = (ema_4h.get("score", 0) < 0) or (ema_daily.get("score", 0) < 0)
     is_either_htf_bull = (ema_4h.get("score", 0) > 0) or (ema_daily.get("score", 0) > 0)
+
+    if is_either_htf_bear and action == "BUY_LONG" and not is_bull_reversal:
+        action, mode, total_score = "HOLD", "HTF_FILTERED (4H/日線空頭攔截順勢多)", min(61, total_score)
+
     if is_either_htf_bull and action == "SELL_SHORT" and not is_bear_reversal:
-        action, mode, total_score = "HOLD", "HTF_FILTERED (大週期多頭攔截順勢空)", max(39, total_score)
+        action, mode, total_score = "HOLD", "HTF_FILTERED (4H/日線多頭攔截順勢空)", max(39, total_score)
+
+    # 雙大週期強烈反向時，反轉單需極高門檻 (>=85 / <=15) 防止熊市接刀或牛市摸頂
+    if action == "BUY_LONG" and is_bull_reversal and is_htf_bear and total_score < 85:
+        action, mode, total_score = "HOLD", "HTF_MACRO_GUARD (雙大週期空頭，反轉多需>=85)", min(61, total_score)
+    if action == "SELL_SHORT" and is_bear_reversal and is_htf_bull and total_score > 15:
+        action, mode, total_score = "HOLD", "HTF_MACRO_GUARD (雙大週期多頭，反轉空需<=15)", max(39, total_score)
 
     # 2. EMA20 均線對齊防護
     c_val = c_last

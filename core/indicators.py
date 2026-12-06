@@ -382,7 +382,7 @@ def analyze_ema_trend(df: pd.DataFrame, tf_name: str = "") -> dict:
     close = df["close"]
     ema20 = df["ema20"] if "ema20" in df.columns else calculate_ema(close, 20)
     ema50 = df["ema50"] if "ema50" in df.columns else calculate_ema(close, 50)
-    ema200 = calculate_ema(close, min(200, len(close) - 1))
+    ema200 = df["ema200"] if "ema200" in df.columns else calculate_ema(close, min(200, len(close) - 1))
 
     curr_ema20, curr_ema50, curr_ema200 = float(ema20.iloc[-1]), float(ema50.iloc[-1]), float(ema200.iloc[-1])
     prev_ema20, prev_ema50 = float(ema20.iloc[-2]), float(ema50.iloc[-2])
