@@ -1406,6 +1406,7 @@
         let cachedBacktestSignals = [];
         let pinnedSignal = null;
         let hoveredSignal = null;
+        let userClearedPin = false;
         let globalCandleTimes = new Set();
         let isUserHoveringCard = false, userHoverTimeout = null;
         let currentFetchController = null;
@@ -1534,6 +1535,9 @@
             currentSymbol = sym.replace("BINANCE:", "").toUpperCase();
             if (!currentSymbol.endsWith("USDT")) currentSymbol += "USDT";
             isSymbolOrTfChanged = true;
+            pinnedSignal = null;
+            hoveredSignal = null;
+            userClearedPin = false;
             lastTickPrice = 0;
             renderSymbolControls();
             addLog("SYMBOL", `切換標的至 ${currentSymbol}`);
@@ -1814,6 +1818,7 @@
         function clearFocusedSignal() {
             pinnedSignal = null;
             hoveredSignal = null;
+            userClearedPin = true;
             updateFocusedTradePill();
             requestAnimationFrame(drawVpHistogram);
         }
@@ -2047,7 +2052,7 @@
         function renderChartMarkers(signalList) {
             if (!candleSeries) return;
             if (!signalList || signalList.length === 0) { candleSeries.setMarkers([]); return; }
-            // 🎯 極簡清爽原則：圖表上僅顯示無文字小箭頭標示進場點，出場與 TP/SL 改由點擊/懸停單筆交易的風報比區間盒動態呈現
+            // 🎯 黃金平衡：進場用簡潔 L/S 箭頭，出場用極簡圓點＋純損益 R，單筆詳細 TP/SL 由風報比區間盒動態呈現
             const markers = [];
             signalList.forEach(sig => {
                 const t = Math.floor(Number(sig.time || 0));
@@ -2058,9 +2063,19 @@
                         position: isLong ? 'belowBar' : 'aboveBar',
                         color: isLong ? '#0ECB81' : '#F6465D',
                         shape: isLong ? 'arrowUp' : 'arrowDown',
-                        size: 0.9,
-                        text: ''
+                        size: 1.2,
+                        text: isLong ? 'L' : 'S'
                     });
+                }
+                if (sig.exit_time && sig.exit_type) {
+                    const et = Math.floor(Number(sig.exit_time));
+                    if (globalCandleTimes.has(et)) {
+                        const r = Number(sig.pnl_r || 0);
+                        const rStr = `${r >= 0 ? '+' : ''}${r.toFixed(1)}R`;
+                        const pos = sig.type === 'long' ? 'aboveBar' : 'belowBar';
+                        const col = sig.exit_type === 'BE' ? '#38BDF8' : (r >= 0 ? '#0ECB81' : (sig.exit_type === 'DECAY' ? '#848E9C' : '#F6465D'));
+                        markers.push({ time: et, position: pos, color: col, shape: 'circle', size: 0.7, text: rStr });
+                    }
                 }
             });
             markers.sort((a, b) => a.time - b.time);
@@ -2246,11 +2261,16 @@
                 lsEl.style.color = 'var(--text-secondary)';
             }
 
-            // 6. Active / Latest Signal Card
+            // 6. Active / Latest Signal Card + 預設自動聚焦最新一筆交易的風報比區間盒
+            const sigs = data.historical_signals || [];
+            const defaultSig = sigs.find(s => s.status === 'HOLD') || sigs[sigs.length - 1] || null;
+            if (!pinnedSignal && !userClearedPin && defaultSig) {
+                pinnedSignal = defaultSig;
+                updateFocusedTradePill();
+                requestAnimationFrame(drawVpHistogram);
+            }
             if (!isUserHoveringCard) {
-                const sigs = data.historical_signals || [];
-                const openSig = sigs.find(s => s.status === 'HOLD');
-                updateEntryReasonCard(openSig || sigs[sigs.length - 1] || null);
+                updateEntryReasonCard(pinnedSignal || defaultSig);
             }
         }
 
@@ -2461,8 +2481,8 @@
                 ctx.fillRect(anchorX - barW, y - barH / 2, barW, barH);
             }
 
-            // 🎯 繪製單筆聚焦交易的 TradingView 風格風報比區間盒 (Entry / SL / TP1 / TP2 + 出場連線)
-            const targetSig = pinnedSignal || hoveredSignal;
+            // 🎯 繪製單筆聚焦交易的 TradingView 風格風報比區間盒 (滑鼠懸停優先預覽，否則顯示鎖定/最新單)
+            const targetSig = hoveredSignal || pinnedSignal;
             if (targetSig && chart && targetSig.time && targetSig.price) {
                 const ts = chart.timeScale();
                 const x1 = ts.timeToCoordinate(Math.floor(Number(targetSig.time)));
