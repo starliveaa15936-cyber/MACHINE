@@ -1,0 +1,1520 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>THE MACHINE // 量化自動交易控制台</title>
+    <!-- Lightweight Charts 腳本 (包含本地庫與 CDN 自動備援機制) -->
+    <script type="text/javascript" src="lightweight-charts.standalone.production.js"></script>
+    <script type="text/javascript">
+        if (typeof LightweightCharts === 'undefined') {
+            document.write('<script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"><\/script>');
+        }
+    </script>
+    <style>
+        :root {
+            --bg-color: #080a0c;
+            --card-bg: #10141a;
+            --card-header-bg: #151a22;
+            --card-border: #1d2430;
+            --neon-green: #00ff66;
+            --neon-red: #ff0055;
+            --neon-blue: #00e5ff;
+            --neon-yellow: #ffcc00;
+            --text-main: #e1e6ed;
+            --text-dim: #5f6e82;
+            --text-muted: #8899ac;
+        }
+
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            font-family: 'PingFang TC', 'Microsoft JhengHei', 'JetBrains Mono', monospace;
+            padding: 12px;
+            font-size: 12.5px;
+        }
+
+        /* 頂部導覽列 */
+        .navbar {
+            display: flex; justify-content: space-between; align-items: center;
+            padding-bottom: 10px; border-bottom: 1px solid var(--card-border); margin-bottom: 12px;
+        }
+        .brand { font-size: 16px; font-weight: bold; color: var(--neon-blue); letter-spacing: 2px; }
+        .poi-status {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11px; color: var(--neon-green); background: rgba(0, 255, 102, 0.08);
+            border: 1px solid var(--neon-green); padding: 2px 8px; border-radius: 2px;
+        }
+
+        .macro-tag {
+            background: rgba(255, 204, 0, 0.1); border: 1px solid var(--neon-yellow);
+            color: var(--neon-yellow); padding: 2px 8px; font-size: 11px; margin-left: 8px;
+            letter-spacing: 1px;
+        }
+
+        /* K線時間週期切換按鈕 */
+        .tf-btn-group { display: flex; gap: 4px; align-items: center; margin-left: 10px; }
+        .tf-btn {
+            background: #10141a; border: 1px solid var(--card-border);
+            color: var(--text-dim); padding: 3px 9px; border-radius: 2px;
+            cursor: pointer; font-size: 11.5px; font-weight: bold;
+            font-family: 'JetBrains Mono', monospace; transition: all 0.2s ease;
+        }
+        .tf-btn:hover { border-color: var(--neon-blue); color: var(--text-main); }
+        .tf-btn.active {
+            background: rgba(0, 229, 255, 0.15); border-color: var(--neon-blue); color: var(--neon-blue);
+            box-shadow: 0 0 5px rgba(0, 229, 255, 0.3);
+        }
+
+        /* 主網格佈局 */
+        .dashboard-grid { display: grid; grid-template-columns: 2.8fr 1.2fr; gap: 12px; }
+
+        @media (max-width: 1024px) {
+            .dashboard-grid { grid-template-columns: 1fr; }
+            .sidebar-scroll-container { max-height: none; }
+            .tradingview-container { height: 420px; }
+        }
+
+        .panel {
+            background: var(--card-bg); border: 1px solid var(--card-border);
+            border-radius: 2px; padding: 12px; margin-bottom: 12px; position: relative;
+        }
+        
+        .panel::before {
+            content: ''; position: absolute; top: -1px; left: -1px; width: 6px; height: 6px;
+            border-top: 2px solid var(--neon-yellow); border-left: 2px solid var(--neon-yellow);
+        }
+        .panel::after {
+            content: ''; position: absolute; bottom: -1px; right: -1px; width: 6px; height: 6px;
+            border-bottom: 2px solid var(--neon-yellow); border-right: 2px solid var(--neon-yellow);
+        }
+
+        .panel-header {
+            display: flex; justify-content: space-between; align-items: center;
+            margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--card-border);
+            color: var(--neon-blue); font-weight: bold; font-size: 12px; letter-spacing: 1px;
+        }
+
+        .tradingview-container { position: relative; height: 500px; width: 100%; }
+
+        .battery-display-wrapper { display: flex; align-items: center; gap: 16px; padding: 8px 12px; background: rgba(0,0,0,0.35); border: 1px solid var(--card-border); border-radius: 4px; }
+        .vertical-battery {
+            width: 32px; height: 72px; border: 2px solid #00ff66;
+            border-radius: 3px; padding: 3px; position: relative;
+            display: flex; flex-direction: column-reverse; gap: 3px;
+            box-shadow: 0 0 12px rgba(0, 255, 102, 0.4);
+            transition: all 0.3s ease;
+        }
+        .vertical-battery::before {
+            content: ''; position: absolute; top: -6px; left: 50%;
+            transform: translateX(-50%); width: 12px; height: 4px;
+            background: inherit; border-radius: 2px 2px 0 0;
+        }
+        .battery-cell { flex: 1; background: #141a21; border-radius: 1px; transition: all 0.3s ease; }
+
+        .score-val-large {
+            font-size: 30px; font-weight: bold; color: var(--neon-green); line-height: 1;
+            font-family: 'JetBrains Mono', monospace;
+        }
+
+        .sidebar-scroll-container { max-height: 780px; overflow-y: auto; padding-right: 2px; }
+        .sidebar-scroll-container::-webkit-scrollbar { width: 4px; }
+        .sidebar-scroll-container::-webkit-scrollbar-thumb { background: var(--card-border); border-radius: 2px; }
+
+        /* 可拖拉卡片樣式 */
+        .metric-card {
+            background: #0b0e12; border: 1px solid var(--card-border);
+            border-radius: 2px; margin-bottom: 10px; overflow: hidden;
+            cursor: grab; user-select: none; transition: border-color 0.2s, opacity 0.2s;
+        }
+        .metric-card:active { cursor: grabbing; }
+        .metric-card:hover { border-color: #2b3545; }
+        .metric-card.dragging { opacity: 0.3; border: 1px dashed var(--neon-blue); }
+        .metric-card.drag-over { border-bottom: 2px solid var(--neon-yellow); }
+
+        .metric-card-header {
+            background: var(--card-header-bg); padding: 7px 10px; font-weight: bold;
+            font-size: 11.5px; color: var(--text-muted); letter-spacing: 0.5px;
+            display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+        }
+
+        .metric-card-body { padding: 9px 10px; }
+        .metric-row { display: flex; justify-content: space-between; align-items: center; padding: 4.5px 0; font-size: 12px; }
+        .metric-label { color: var(--text-muted); }
+        .metric-value { font-family: 'JetBrains Mono', monospace; font-weight: bold; }
+
+        .drag-dots { color: var(--text-dim); font-size: 12px; letter-spacing: -1px; cursor: grab; }
+
+        .card-footer-desc {
+            font-size: 10.5px; color: var(--text-dim); padding: 6px 10px;
+            background: rgba(0, 0, 0, 0.2); border-top: 1px dashed #141a22; line-height: 1.35;
+        }
+
+        .val-blue { color: var(--neon-blue); }
+        .val-yellow { color: var(--neon-yellow); }
+        .val-red { color: var(--neon-red); }
+        .val-green { color: var(--neon-green); }
+
+        table { width: 100%; border-collapse: collapse; text-align: left; }
+        th { color: var(--text-dim); font-size: 10px; padding: 5px 6px; border-bottom: 1px solid var(--card-border); }
+        td { padding: 6px; border-bottom: 1px solid #14181f; }
+        .buy { color: var(--neon-green); }
+        .sell { color: var(--neon-red); }
+
+        .log-box {
+            background: #050607; border: 1px solid #14181f; padding: 6px;
+            height: 110px; overflow-y: auto; font-size: 10px; color: #8a99ad;
+            font-family: 'JetBrains Mono', monospace;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 頂部導覽列 -->
+    <div class="navbar">
+        <div style="display: flex; align-items: center; gap: 10px;">
+            <div class="brand">> 系統 // 機器核心 (THE MACHINE)</div>
+            <span class="poi-status">狀態：運作中</span>
+            <span class="macro-tag">宏觀定調：熊市反彈 (僅限短多/嚴格止盈)</span>
+        </div>
+        <div style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-dim);">
+            恐慌與貪婪指數：<span id="fng-display" style="color: var(--neon-yellow);">即時讀取中...</span>
+        </div>
+    </div>
+
+    <!-- 主區塊 Layout -->
+    <div class="dashboard-grid">
+        
+        <!-- 左側：TradingView K線圖與持倉 -->
+        <div>
+            <div class="panel">
+                <div class="panel-header">
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                        <span style="color: var(--text-dim); font-size: 12px;">標的：</span>
+                        <div id="symbol-btn-group" style="display: flex; gap: 4px;"></div>
+                        <button onclick="promptCustomSymbols()" style="background:rgba(255,255,255,0.06);border:1px solid var(--border-color);color:var(--text-muted);padding:3px 8px;font-size:11.5px;cursor:pointer;border-radius:2px;" title="自訂標的順序與清單">⚙️ 標的順序</button>
+
+                        <div class="tf-btn-group">
+                            <button class="tf-btn" data-tf="15" onclick="changeInterval('15', this)">15m</button>
+                            <button class="tf-btn active" data-tf="60" onclick="changeInterval('60', this)">1h</button>
+                            <button class="tf-btn" data-tf="240" onclick="changeInterval('240', this)">4h</button>
+                            <button class="tf-btn" data-tf="D" onclick="changeInterval('D', this)">1D</button>
+                            <button class="tf-btn" data-tf="W" onclick="changeInterval('W', this)">1W</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="tradingview-container" id="tv_chart_container"></div>
+            </div>
+
+            <!-- 歷史 90 天策略回測與驗證 -->
+            <div class="panel">
+                <div class="panel-header">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span>📊 歷史 90 天策略回測報告 (90D BACKTEST)</span>
+                        <span id="backtest-symbol-badge" class="macro-tag" style="background: rgba(0, 229, 255, 0.1); border-color: var(--neon-blue); color: var(--neon-blue);">BTCUSDT</span>
+                    </div>
+                    <button id="run-backtest-btn" onclick="runBacktestUI()" style="background: linear-gradient(135deg, #00e5ff, #0055ff); color: white; border: none; padding: 6px 12px; cursor: pointer; border-radius: 2px; font-weight: bold; font-size: 12px; box-shadow: 0 0 8px rgba(0, 229, 255, 0.3);">🚀 執行 90 天歷史回測</button>
+                </div>
+
+                <div id="backtest-summary-cards" style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 12px;">
+                    <div style="background: #0b0e12; border: 1px solid var(--card-border); padding: 10px 8px; border-radius: 2px; text-align: center;">
+                        <div style="color: var(--text-dim); font-size: 11.5px; font-weight: bold; margin-bottom: 2px;">★ 勝率 (Win Rate)</div>
+                        <div id="bt-winrate-val" style="font-size: 22px; font-weight: bold; color: var(--neon-green); font-family: monospace;">-- %</div>
+                        <div id="bt-winrate-detail" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">- 勝 / - 負</div>
+                    </div>
+                    <div style="background: #0b0e12; border: 1px solid var(--card-border); padding: 10px 8px; border-radius: 2px; text-align: center;">
+                        <div style="color: var(--text-dim); font-size: 11.5px; font-weight: bold; margin-bottom: 2px;">★ 累積損益 (Net PnL)</div>
+                        <div id="bt-pnl-val" style="font-size: 22px; font-weight: bold; color: var(--neon-yellow); font-family: monospace;">-- R</div>
+                        <div id="bt-pf-val" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">獲利因子 PF: --</div>
+                    </div>
+                    <div style="background: #0b0e12; border: 1px solid var(--card-border); padding: 10px 8px; border-radius: 2px; text-align: center;">
+                        <div style="color: var(--text-dim); font-size: 11.5px; font-weight: bold; margin-bottom: 2px;">多單勝率 (Long Win%)</div>
+                        <div id="bt-long-val" style="font-size: 19px; font-weight: bold; color: var(--neon-blue); font-family: monospace;">-- %</div>
+                        <div id="bt-long-detail" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">- 筆</div>
+                    </div>
+                    <div style="background: #0b0e12; border: 1px solid var(--card-border); padding: 10px 8px; border-radius: 2px; text-align: center;">
+                        <div style="color: var(--text-dim); font-size: 11.5px; font-weight: bold; margin-bottom: 2px;">空單勝率 (Short Win%)</div>
+                        <div id="bt-short-val" style="font-size: 19px; font-weight: bold; color: var(--neon-red); font-family: monospace;">-- %</div>
+                        <div id="bt-short-detail" style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">- 筆</div>
+                    </div>
+                </div>
+
+                <div style="max-height: 220px; overflow-y: auto;">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>類型</th>
+                                <th>進場時間</th>
+                                <th>進場價</th>
+                                <th>止損 (SL) / 止盈 (TP)</th>
+                                <th>得分 / 模式</th>
+                                <th>交易結果 (PnL)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="backtest-signals-body">
+                            <tr>
+                                <td colspan="6" style="text-align: center; color: var(--text-dim); padding: 15px;">點擊上方「🚀 執行 90 天歷史回測」按鈕即可即時算出當前標的近 90 天全量歷史回測結果與明細</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="panel">
+                <div class="panel-header">
+                    <span>AI RL 自我進化日誌</span>
+                </div>
+                <div class="log-box" id="log-container">
+                    <div><span style="color: var(--text-dim);">[10:14:02]</span> <span style="color: var(--neon-blue);">[API Engine]</span> 動態 Rolling Window Volume Profile 已啟動</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 右側：AI 信心電池 + 指標卡片 -->
+        <div>
+            <div class="panel" style="margin-bottom: 0;">
+                <div class="panel-header">
+                    <span>⚡ AI 信心電池 (SIGNAL BATTERY)</span>
+                    <span style="color: var(--text-muted); font-size: 11px;">≥80強多 · 60偏多 · 50中性 · 40偏空 · ≤20強空</span>
+                </div>
+
+                <div class="battery-display-wrapper">
+                    <div class="vertical-battery" id="battery-cells">
+                        <div class="battery-cell"></div>
+                        <div class="battery-cell"></div>
+                        <div class="battery-cell"></div>
+                        <div class="battery-cell"></div>
+                        <div class="battery-cell"></div>
+                    </div>
+                    <div style="flex:1;">
+                        <div class="score-val-large" id="total-score-val">0<span style="font-size: 14px; color: var(--text-dim); font-weight: normal;">/100</span></div>
+                        <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">綜合信心：<b id="battery-level-text" style="font-size: 13px;">0%</b></div>
+                        <div id="battery-status-text" style="font-size: 11.5px; font-weight: bold; margin-top: 2px;">⚡ 計算中...</div>
+
+                        <div style="margin-top: 10px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.08); font-size: 12px; line-height: 1.6;">
+                            <div style="font-weight:bold; color:var(--neon-green); margin-bottom:4px; font-size:11px; letter-spacing:0.5px; display:flex; justify-content:space-between; align-items:center;">
+                                <span>🎯 三位一體共振矩陣 (CONFLUENCE MATRIX)</span>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; font-size: 12px;">
+                                <span style="color:var(--text-muted);">1D 日線戰略方向</span>
+                                <span id="matrix-1d-status" class="val-yellow">計算中...</span>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; font-size: 12px;">
+                                <span style="color:var(--text-muted);">4H 結構價值區</span>
+                                <span id="matrix-4h-status" class="val-yellow">計算中...</span>
+                            </div>
+                            <div style="display:flex; justify-content:space-between; font-size: 12px;">
+                                <span style="color:var(--text-muted);">1H 狙擊發射點</span>
+                                <span id="matrix-1h-status" class="val-yellow">計算中...</span>
+                            </div>
+                            <div style="margin-top:4px; padding:4px 8px; background:rgba(0,0,0,0.3); border-radius:3px; display:flex; justify-content:space-between; align-items:center;">
+                                <span style="color:var(--text-main); font-weight:bold; font-size:11.5px;">最終共振判別</span>
+                                <span id="matrix-final-result" style="font-weight:bold; font-size:12px;" class="val-yellow">觀望中</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 可自由拖拉排序的卡片容器 -->
+                <div class="sidebar-scroll-container" id="card-container">
+
+                    <!-- 🌙 月相指標卡片 (已置頂於 AI 信心電池正下方) -->
+                    <div class="metric-card" draggable="true" id="lunar-metric-card" style="border: 1px solid rgba(180,160,255,0.4); box-shadow: 0 0 10px rgba(180,160,255,0.12);">
+                        <div class="metric-card-header">
+                            <span>🌙 月相指標 (Lunar Phase)</span>
+                            <span class="drag-dots">⋮⋮</span>
+                        </div>
+                        <div class="metric-card-body">
+                            <div class="metric-row" style="align-items:center; gap:10px;">
+                                <span id="lunar-emoji" style="font-size:32px; line-height:1;">🌑</span>
+                                <div style="flex:1;">
+                                    <div style="font-size:13px; font-weight:bold; color:#c8b8ff;" id="lunar-phase-name">讀取中...</div>
+                                    <div style="font-size:11.5px; color:var(--text-dim); margin-top:2px;" id="lunar-illum-text">照亮度：--</div>
+                                    <!-- 照亮度進度條 -->
+                                    <div style="background:rgba(255,255,255,0.07); border-radius:3px; height:4px; margin-top:5px; overflow:hidden;">
+                                        <div id="lunar-illum-bar" style="height:100%; width:0%; background:linear-gradient(90deg,#6b4fcc,#c8b8ff); border-radius:3px; transition:width 0.8s ease;"></div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="metric-row" style="margin-top:8px;">
+                                <span class="metric-label">月相評分</span>
+                                <span class="metric-value" id="lunar-score-display">--</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">下一個關鍵月相</span>
+                                <span class="metric-value" id="lunar-next-display" style="font-size:11.5px;">--</span>
+                            </div>
+                        </div>
+                        <div class="card-footer-desc" id="lunar-detail-text" style="color: rgba(200,184,255,0.7);">
+                            滿月看多(+7) → 新月看空(-7)，遇價格逆向波動時自動動態遞減。
+                        </div>
+                    </div>
+
+                    <!-- Coinglass 卡片 -->
+                    <div class="metric-card" draggable="true" id="coinglass-metric-card" style="border: 1px solid var(--neon-green); box-shadow: 0 0 10px rgba(0,255,102,0.15);">
+                        <div class="metric-card-header" style="background: rgba(0,255,102,0.08);">
+                            <div style="display:flex; align-items:center; gap:6px;">
+                                <span style="color:var(--neon-green); font-weight:bold; font-size:12.5px;">🔗 Coinglass 永續合約與 OI 矩陣</span>
+                                <span id="cg-matrix-badge" style="font-size:11.5px; padding:2px 6px; border-radius:3px; font-weight:bold; background:rgba(0,255,102,0.15); color:#00ff66; border:1px solid #00ff66;">計算中...</span>
+                            </div>
+                            <span class="drag-dots">⋮⋮</span>
+                        </div>
+                        <div class="metric-card-body">
+                            <div class="metric-row">
+                                <span class="metric-label">資金費率 (Funding Rate)</span>
+                                <div>
+                                    <span class="metric-value val-green" id="cg-fr-val">0.0100%</span>
+                                    <span id="cg-fr-score-badge" style="font-size:11px; padding:2px 6px; border-radius:2px; margin-left:4px; font-weight:bold; background:rgba(0,255,102,0.15); color:#00ff66;">+0</span>
+                                </div>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">持倉量變化 (12H OI)</span>
+                                <div>
+                                    <span class="metric-value" id="cg-oi-val" style="color:var(--text-main);">+0.00%</span>
+                                    <span id="cg-oi-score-badge" style="font-size:11px; padding:2px 6px; border-radius:2px; margin-left:4px; font-weight:bold; background:rgba(0,255,102,0.15); color:#00ff66;">+0</span>
+                                </div>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">CVD 買賣盤流動性</span>
+                                <div>
+                                    <span class="metric-value val-yellow" id="cg-cvd-val">買賣動能均衡</span>
+                                    <span id="cg-cvd-score-badge" style="font-size:11px; padding:2px 6px; border-radius:2px; margin-left:4px; font-weight:bold; background:rgba(255,204,0,0.15); color:#ffcc00;">0</span>
+                                </div>
+                            </div>
+                            <div style="margin-top:6px; padding:6px 8px; background:rgba(0,0,0,0.3); border-radius:3px; font-size:11.5px; line-height:1.4;">
+                                <div style="color:var(--text-dim); font-size:10.5px; margin-bottom:2px;">價格(Price) vs 持倉量(OI) 解讀：</div>
+                                <div id="cg-matrix-desc" style="color:var(--neon-green); font-weight:bold;">計算中...</div>
+                            </div>
+                        </div>
+                        <div class="card-footer-desc" id="cg-fr-desc">
+                            整合 Coinglass V3 資金費率正負、CVD 流動性與 OI 四象限量價矩陣。
+                        </div>
+                    </div>
+
+                    <!-- 🎯 最新開倉進場原因卡片 -->
+                    <div class="metric-card" draggable="true" id="entry-reason-card" style="border: 1px solid var(--neon-yellow); box-shadow: 0 0 10px rgba(255,204,0,0.15);">
+                        <div class="metric-card-header" style="display:flex; justify-content:space-between; align-items:center; background: rgba(255,204,0,0.08);">
+                            <div style="display:flex; align-items:center; gap:6px;">
+                                <span style="color:var(--neon-yellow); font-weight:bold; font-size:12.5px;">🎯 開倉進場原因與觸發詳情</span>
+                                <span id="entry-status-badge" style="font-size:11px; padding:2px 6px; border-radius:3px; font-weight:bold; background:rgba(255,204,0,0.15); color:#ffcc00; border:1px solid #ffcc00;">無持倉訊號</span>
+                            </div>
+                            <span class="drag-dots">⋮⋮</span>
+                        </div>
+                        <div class="metric-card-body">
+                            <div class="metric-row">
+                                <span class="metric-label">訊號類型 / 時間</span>
+                                <span class="metric-value" id="entry-type-time" style="color:var(--text-main); font-weight:bold; font-size:12.5px;">—</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">進場價格 (Entry)</span>
+                                <span class="metric-value" id="entry-price-val" style="font-size:12.5px;">—</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">目標 TP1 / TP2 / 止損 SL</span>
+                                <span class="metric-value" id="entry-targets-val" style="font-size:12px;">—</span>
+                            </div>
+                            <div style="margin-top:6px; padding:7px 9px; background:rgba(0,0,0,0.4); border-radius:3px; border:1px solid rgba(255,255,255,0.08);">
+                                <div style="color:var(--text-muted); font-size:11px; margin-bottom:3px; font-weight:bold;">💡 核心進場理由與觸發指標 (Reason)：</div>
+                                <div id="entry-reason-text" style="color:var(--neon-yellow); font-size:12.5px; font-weight:bold; line-height:1.45; word-break:break-all;">尚未觸發開倉訊號</div>
+                            </div>
+                            <div style="margin-top:6px; font-size:11.5px; display:flex; justify-content:space-between; color:var(--text-dim);">
+                                <span>模式: <strong id="entry-mode-val" style="color:var(--text-main);">—</strong></span>
+                                <span>VP模式: <strong id="entry-vpmode-val" style="color:var(--neon-blue);">—</strong></span>
+                                <span>分數: <strong id="entry-score-val" style="color:var(--neon-green);">—</strong></span>
+                            </div>
+                        </div>
+                        <div class="card-footer-desc">
+                            預設顯示最新訊號。滑鼠懸停圖表上任何開倉箭頭可自動切換該筆原因。
+                        </div>
+                    </div>
+
+                    <!-- EMA 卡片 -->
+                    <div class="metric-card" draggable="true" id="ema-metric-card">
+                        <div class="metric-card-header">
+                            <span>方向 (1D + 4H + 1H EMA趨勢)</span>
+                            <span class="drag-dots">⋮⋮</span>
+                        </div>
+                        <div class="metric-card-body">
+                            <div class="metric-row">
+                                <span class="metric-label">日線 1D (大方向)</span>
+                                <span class="metric-value" id="ema-daily-status">計算中...</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">4H (中期結構)</span>
+                                <span class="metric-value" id="ema-4h-status">計算中...</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">1H (極短線進攻)</span>
+                                <span class="metric-value" id="ema-1h-status">計算中...</span>
+                            </div>
+                            <div class="metric-row" style="margin-top:4px; padding-top:4px; border-top:1px dashed rgba(255,255,255,0.08);">
+                                <span class="metric-label" style="font-weight:bold; color:var(--text-main);">EMA 綜合權重</span>
+                                <span class="metric-value" id="ema-score-text">+0 ⚡</span>
+                            </div>
+                        </div>
+                        <div class="card-footer-desc">
+                            整合 1D (±5.0分)、4H (±4.0分)、1H (±3.5分) 三維度 EMA20/50 均線趨勢。
+                        </div>
+                    </div>
+
+                    <!-- Volume Profile 卡片 -->
+                    <div class="metric-card" draggable="true" id="vp-metric-card">
+                        <div class="metric-card-header">
+                            <span>VOLUME PROFILE (多週期同步)</span>
+                            <span class="drag-dots">⋮⋮</span>
+                        </div>
+                        <div class="metric-card-body">
+                            <div style="display:flex; gap:4px; margin-bottom:8px;">
+                                <button class="tf-btn vp-tf-btn active" data-vp-tf="15" onclick="switchVpTf('15', this)">15m</button>
+                                <button class="tf-btn vp-tf-btn" data-vp-tf="60" onclick="switchVpTf('60', this)">1h</button>
+                                <button class="tf-btn vp-tf-btn" data-vp-tf="240" onclick="switchVpTf('240', this)">4h</button>
+                                <button class="tf-btn vp-tf-btn" data-vp-tf="D" onclick="switchVpTf('D', this)">1D</button>
+                                <button class="tf-btn vp-tf-btn" data-vp-tf="W" onclick="switchVpTf('W', this)">1W</button>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">VAH (價值區高點)</span>
+                                <span class="metric-value val-blue" id="card-vah">$0.00</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">POC (動態籌碼集中區)</span>
+                                <span class="metric-value val-yellow" id="card-poc">$0.00</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">VAL (價值區低點)</span>
+                                <span class="metric-value val-red" id="card-val">$0.00</span>
+                            </div>
+                            <div class="metric-row" style="margin-top:4px;">
+                                <span class="metric-label">支撐/壓力互動</span>
+                                <span class="metric-value" id="card-vp-interact">計算中...</span>
+                            </div>
+                        </div>
+                        <div class="card-footer-desc" id="card-vp-desc">
+                            多時間框架 Rolling Window VP。切換後同步顯示該週期 VAH/POC/VAL。
+                        </div>
+                    </div>
+
+                    <!-- RSI 背離卡片 -->
+                    <div class="metric-card" draggable="true" id="rsi-div-card">
+                        <div class="metric-card-header">
+                            <span>RSI 背離 (日線 > 4H > 1H)</span>
+                            <span class="drag-dots">⋮⋮</span>
+                        </div>
+                        <div class="metric-card-body">
+                            <div class="metric-row">
+                                <span class="metric-label">日線 背離</span>
+                                <span class="metric-value" id="rsi-daily-status">計算中...</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">4H 背離</span>
+                                <span class="metric-value" id="rsi-4h-status">計算中...</span>
+                            </div>
+                            <div class="metric-row">
+                                <span class="metric-label">1H 背離</span>
+                                <span class="metric-value" id="rsi-1h-status">計算中...</span>
+                            </div>
+                        </div>
+                        <div class="card-footer-desc">
+                            權重：日線 > 4H > 1H。看漲 +20 / 看跌 -20。
+                        </div>
+                    </div>
+
+                </div>
+
+                <button style="width: 100%; background: var(--neon-green); color: #000; border: none; padding: 8px; font-weight: bold; cursor: pointer; border-radius: 2px; letter-spacing: 1px; margin-top: 10px;">
+                    推送警報至 Telegram / Discord
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        let defaultSymbols = ["BTC", "ETH", "SOL", "BNB", "DOGE"];
+        let currentSymbol = "BINANCE:BTCUSDT";
+        let currentInterval = "60";
+        let currentVpTf = "60";
+        let isSymbolOrTfChanged = false;
+        let lastRenderedCandlesCount = 0, lastCandleTime = 0;
+        let chart = null, candleSeries = null, volumeSeries = null;
+        let vahLine = null, pocLine = null, valLine = null;
+        let cachedMultiVp = {}, cachedHistoricalSignals = [], globalCandleTimes = new Set();
+
+        function renderSymbolButtons() {
+            try {
+                const saved = localStorage.getItem("custom_symbol_list");
+                let list = saved ? JSON.parse(saved) : defaultSymbols;
+                const container = document.getElementById("symbol-btn-group");
+                if (!container) return;
+                
+                let html = "";
+                list.forEach(sym => {
+                    const clean = String(sym).toUpperCase().replace(/BINANCE:/g, "").replace(/USDT/g, "");
+                    const fullSym = `BINANCE:${clean}USDT`;
+                    const isSelected = (clean === currentSymbol.replace(/BINANCE:/g, "").replace(/USDT/g, ""));
+                    html += `<button class="tf-btn ${isSelected ? 'active' : ''}" onclick="changeSymbol('${fullSym}')">${clean}</button>`;
+                });
+                container.innerHTML = html;
+            } catch(err) { console.error(err); }
+        }
+
+        function changeSymbol(symbol) {
+            currentSymbol = symbol;
+            isSymbolOrTfChanged = true;
+            renderSymbolButtons();
+            fetchVolumeProfile();
+        }
+
+        function changeInterval(interval, btn) {
+            currentInterval = interval;
+            currentVpTf = (interval === 'W') ? 'D' : interval;
+            isSymbolOrTfChanged = true;
+
+            // 更新圖表上方 TF 按鈕亮燈
+            document.querySelectorAll('.tf-btn-group .tf-btn').forEach(b => {
+                if (b.getAttribute('data-tf') === interval) b.classList.add('active');
+                else b.classList.remove('active');
+            });
+            if (btn) btn.classList.add('active');
+
+            // 🎯 核心修復：右側 VP 卡片按鈕亮燈與數據 100% 跟隨當前 K 線圖表時區
+            document.querySelectorAll('.vp-tf-btn').forEach(b => {
+                if (b.getAttribute('data-vp-tf') === currentVpTf) b.classList.add('active');
+                else b.classList.remove('active');
+            });
+
+            fetchVolumeProfile();
+        }
+
+        function promptCustomSymbols() {
+            try {
+                const saved = localStorage.getItem("custom_symbol_list");
+                const currList = saved ? (Array.isArray(JSON.parse(saved)) ? JSON.parse(saved).join(",") : defaultSymbols.join(",")) : defaultSymbols.join(",");
+                const res = prompt("請輸入標的自訂順序 (用逗號隔開，例如: BTC,ETH,SOL,BNB,DOGE):", currList);
+                if (res !== null) {
+                    const newArr = res.split(",").map(s => s.trim().toUpperCase().replace(/[^A-Z0-9]/g, "")).filter(s => s.length > 0);
+                    if (newArr.length > 0) {
+                        localStorage.setItem("custom_symbol_list", JSON.stringify(newArr));
+                        renderSymbolButtons();
+                        changeSymbol(`BINANCE:${newArr[0]}USDT`);
+                    }
+                }
+            } catch(e) { console.error(e); }
+        }
+
+        window.onload = function() {
+            renderSymbolButtons();
+            initChart();
+            initDragAndDrop();
+            fetchVolumeProfile();
+            setInterval(fetchVolumeProfile, 15000);
+        };
+
+        function initChart() {
+            const container = document.getElementById("tv_chart_container");
+            if (!container || typeof LightweightCharts === 'undefined') return;
+            container.innerHTML = "";
+
+            const w = container.clientWidth || 800;
+            const h = container.clientHeight || 480;
+
+            chart = LightweightCharts.createChart(container, {
+                width: w,
+                height: h,
+                layout: { background: { type: 'solid', color: '#10141a' }, textColor: '#8899ac' },
+                grid: { vertLines: { color: '#1d2430' }, horzLines: { color: '#1d2430' } },
+                timeScale: { borderColor: '#1d2430', timeVisible: true }
+            });
+
+            window.addEventListener('resize', () => {
+                if (chart && container) {
+                    chart.applyOptions({ width: container.clientWidth || 800 });
+                }
+            });
+
+            chart.priceScale('right').applyOptions({
+                scaleMargins: { top: 0.05, bottom: 0.35 }
+            });
+
+            chart.priceScale('volume').applyOptions({
+                scaleMargins: { top: 0.82, bottom: 0.0 },
+                visible: false
+            });
+
+            candleSeries = chart.addCandlestickSeries({
+                upColor: '#00ff66', downColor: '#ff0055',
+                borderUpColor: '#00ff66', borderDownColor: '#ff0055',
+                wickUpColor: '#00ff66', wickDownColor: '#ff0055'
+            });
+
+            volumeSeries = chart.addHistogramSeries({
+                priceFormat: { type: 'volume' },
+                priceScaleId: 'volume',
+                autoscaleInfoProvider: (original) => {
+                    const res = original();
+                    if (res && res.priceRange) {
+                        res.priceRange.maxValue = res.priceRange.maxValue * 3.5;
+                    }
+                    return res;
+                }
+            });
+
+            // 🎯 建立 Hover 提示 Tooltip 容器並啟動十字準心懸停監聽
+            let tip = document.getElementById('hover-tooltip');
+            if (!tip) {
+                tip = document.createElement('div');
+                tip.id = 'hover-tooltip';
+                tip.style.position = 'absolute';
+                tip.style.display = 'none';
+                tip.style.zIndex = '100';
+                tip.style.pointerEvents = 'none';
+                container.appendChild(tip);
+            }
+            subscribeCrosshairMove(container, tip);
+        }
+
+        // 🎯 核心：十字準心 Hover 移動監聽（支援多事件同屏精準渲染與雙向連動）
+        function subscribeCrosshairMove(container, tip) {
+            if (!chart || !candleSeries) return;
+            chart.subscribeCrosshairMove(param => {
+                if (!param || !param.time || param.point === undefined || param.point.x < 0 || param.point.y < 0) {
+                    tip.style.display = 'none';
+                    return;
+                }
+                const t = Math.floor(Number(param.time));
+                const intervalSecMap = {"15": 900, "60": 3600, "240": 14400, "D": 86400, "W": 604800};
+                const timeMargin = (intervalSecMap[currentInterval] || 3600) * 0.95;
+
+                // 🎯 精準匹配：收集該 K 線時間點上的所有觸發事件 (進場 + TP1 + 出場)
+                const events = [];
+                cachedHistoricalSignals.forEach(s => {
+                    if (s.time && Math.abs(Number(s.time) - t) < timeMargin) {
+                        events.push({ kind: 'ENTRY', sig: s });
+                    }
+                    if (s.tp1_time && Math.abs(Number(s.tp1_time) - t) < timeMargin) {
+                        events.push({ kind: 'TP1', sig: s });
+                    }
+                    if (s.exit_time && Math.abs(Number(s.exit_time) - t) < timeMargin) {
+                        events.push({ kind: 'EXIT', sig: s });
+                    }
+                });
+
+                if (events.length === 0) {
+                    tip.style.display = 'none';
+                    return;
+                }
+
+                tip.style.display = 'block';
+                tip.style.background = 'rgba(12, 16, 22, 0.96)';
+                tip.style.border = '1px solid rgba(255, 255, 255, 0.18)';
+                tip.style.boxShadow = '0 0 16px rgba(0, 0, 0, 0.85)';
+                tip.style.borderRadius = '4px';
+                tip.style.padding = '8px 12px';
+                tip.style.minWidth = '260px';
+                tip.style.maxWidth = '310px';
+
+                let html = "";
+                events.forEach((ev, idx) => {
+                    const s = ev.sig;
+                    const isLong = s.type === 'long';
+                    if (idx > 0) html += `<div style="border-top:1px dashed rgba(255,255,255,0.15); margin:6px 0;"></div>`;
+
+                    if (ev.kind === 'ENTRY') {
+                        const colorHex = isLong ? '#00ff66' : '#ff0055';
+                        html += `
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                                <span style="font-weight:bold;color:${colorHex};font-size:13.5px;">${isLong ? '🚀 做多 LONG' : '📉 做空 SHORT'} (${s.text || 'Score:' + s.score})</span>
+                                <span style="font-size:11.5px;color:var(--text-dim);">${s.mode || 'TREND'}</span>
+                            </div>
+                            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;margin-bottom:6px;">
+                                <div><span style="color:var(--text-dim);">進場價:</span> <b style="color:var(--text-main);">$${s.price}</b></div>
+                                <div><span style="color:var(--text-dim);">止損 SL:</span> <b style="color:var(--neon-red);">$${s.sl}</b></div>
+                                <div><span style="color:var(--text-dim);">目標 TP1:</span> <b style="color:var(--neon-yellow);">$${s.tp1 || s.tp}</b></div>
+                                <div><span style="color:var(--text-dim);">目標 TP2:</span> <b style="color:var(--neon-green);">$${s.tp2 || s.tp}</b></div>
+                            </div>
+                            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35;background:rgba(0,0,0,0.35);padding:4px 7px;border-radius:3px;border-left:3px solid ${colorHex};word-break:break-all;">
+                                💡 理由: ${s.reason || '策略多因子觸發'}
+                            </div>
+                        `;
+                    } else if (ev.kind === 'TP1') {
+                        html += `
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                                <span style="font-weight:bold;color:#ffcc00;font-size:13.5px;">🎯 首目標 TP1 觸發</span>
+                                <span style="color:#ffcc00;font-weight:bold;font-size:12px;">+0.50 R</span>
+                            </div>
+                            <div style="font-size:11.5px;color:var(--text-muted);line-height:1.35;background:rgba(0,0,0,0.35);padding:4px 7px;border-radius:3px;border-left:3px solid #ffcc00;">
+                                🎉 首目標 1.1R 已觸及！平倉 50% 鎖利，剩餘倉位移至進場價保本 (BE)。
+                            </div>
+                        `;
+                    } else if (ev.kind === 'EXIT') {
+                        const isWin = s.status === 'WIN' || s.status === 'WIN_PARTIAL';
+                        const colorHex = isWin ? '#00ff66' : '#ff0055';
+                        const titleText = s.exit_type === 'TP2' ? '🎯 TP2 滿額止盈結算' : (s.exit_type === 'BE' ? '🛡️ BE 保本平倉' : '🛑 SL 止損結算');
+                        const pnlText = (s.pnl_r >= 0 ? '+' : '') + `${s.pnl_r || 0} R`;
+                        html += `
+                            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                                <span style="font-weight:bold;color:${colorHex};font-size:13.5px;">${titleText}</span>
+                                <span style="color:${colorHex};font-weight:bold;font-size:12px;">${pnlText}</span>
+                            </div>
+                            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;">
+                                <div><span style="color:var(--text-dim);">進場價:</span> <b style="color:var(--text-main);">$${s.price}</b></div>
+                                <div><span style="color:var(--text-dim);">離場價:</span> <b style="color:${colorHex};">$${s.exit_price || s.price}</b></div>
+                            </div>
+                        `;
+                    }
+                });
+
+                tip.innerHTML = html;
+                isUserHoveringCard = true;
+                if (userHoverTimeout) clearTimeout(userHoverTimeout);
+                userHoverTimeout = setTimeout(() => { isUserHoveringCard = false; }, 8000);
+                updateEntryReasonCard(events[0].sig);
+
+                if (param.point) {
+                    const tipWidth = tip.offsetWidth || 280;
+                    const tipHeight = tip.offsetHeight || 130;
+                    let x = param.point.x + 18;
+                    let y = param.point.y - 15;
+
+                    // 🎯 智慧邊界避讓：過右自動靠左，過底自動向上，絕不落入左下角
+                    if (x + tipWidth > container.clientWidth - 15) {
+                        x = param.point.x - tipWidth - 18;
+                    }
+                    if (y + tipHeight > container.clientHeight - 15) {
+                        y = param.point.y - tipHeight - 10;
+                    }
+
+                    tip.style.left = Math.max(10, x) + 'px';
+                    tip.style.top = Math.max(10, y) + 'px';
+                }
+            });
+        }
+
+        function initDragAndDrop() {
+            const cardContainer = document.getElementById('card-container');
+            if (!cardContainer) return;
+            let draggedCard = null;
+
+            cardContainer.addEventListener('dragstart', (e) => {
+                const card = e.target.closest('.metric-card');
+                if (card) {
+                    draggedCard = card;
+                    setTimeout(() => card.classList.add('dragging'), 0);
+                }
+            });
+
+            cardContainer.addEventListener('dragend', (e) => {
+                const card = e.target.closest('.metric-card');
+                if (card) {
+                    card.classList.remove('dragging');
+                    document.querySelectorAll('.metric-card').forEach(c => c.classList.remove('drag-over'));
+                    draggedCard = null;
+                }
+            });
+
+            cardContainer.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                if (!draggedCard) return;
+
+                const afterElement = getDragAfterElement(cardContainer, e.clientY);
+                const currentOver = e.target.closest('.metric-card');
+                
+                document.querySelectorAll('.metric-card').forEach(c => c.classList.remove('drag-over'));
+                
+                if (currentOver && currentOver !== draggedCard) {
+                    currentOver.classList.add('drag-over');
+                }
+
+                if (afterElement == null) {
+                    cardContainer.appendChild(draggedCard);
+                } else {
+                    cardContainer.insertBefore(draggedCard, afterElement);
+                }
+            });
+        }
+
+        function getDragAfterElement(container, y) {
+            const draggableElements = [...container.querySelectorAll('.metric-card:not(.dragging)')];
+
+            return draggableElements.reduce((closest, child) => {
+                const box = child.getBoundingClientRect();
+                const offset = y - box.top - box.height / 2;
+                if (offset < 0 && offset > closest.offset) {
+                    return { offset: offset, element: child };
+                } else {
+                    return closest;
+                }
+            }, { offset: Number.NEGATIVE_INFINITY }).element;
+        }
+
+        let currentFetchController = null;
+
+        async function fetchVolumeProfile() {
+            if (currentFetchController) {
+                try { currentFetchController.abort(); } catch(e){}
+            }
+            currentFetchController = new AbortController();
+            const signal = currentFetchController.signal;
+
+            try {
+                const fetchPromise = fetch(`/api/volume-profile?symbol=${currentSymbol}&interval=${currentInterval}`, { signal });
+                const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 5000));
+                const res = await Promise.race([fetchPromise, timeoutPromise]);
+                const data = await res.json();
+
+                if (candleSeries && data.candles && Array.isArray(data.candles)) {
+                    const seenTimes = new Set();
+                    const formattedCandles = [];
+                    const volData = [];
+
+                    const rawCandles = [...data.candles].sort((a, b) => Number(a.time) - Number(b.time));
+                    rawCandles.forEach(c => {
+                        const t = Math.floor(Number(c.time));
+                        if (t > 0 && !seenTimes.has(t)) {
+                            seenTimes.add(t);
+                            const open = Number(c.open || 0);
+                            const close = Number(c.close || 0);
+                            formattedCandles.push({
+                                time: t,
+                                open: open,
+                                high: Number(c.high || open),
+                                low: Number(c.low || open),
+                                close: close
+                            });
+                            volData.push({
+                                time: t,
+                                value: Number(c.volume || 0),
+                                color: close >= open ? 'rgba(0, 255, 102, 0.30)' : 'rgba(255, 0, 85, 0.30)'
+                            });
+                        }
+                    });
+
+                    globalCandleTimes = seenTimes;
+
+                    if (formattedCandles.length > 0) {
+                        const lastC = formattedCandles[formattedCandles.length - 1];
+                        const lastV = volData[volData.length - 1];
+                        const isSameStructure = (!isSymbolOrTfChanged && 
+                                                 lastRenderedCandlesCount === formattedCandles.length && 
+                                                 lastCandleTime === lastC.time);
+
+                        if (isSameStructure) {
+                            // 🎯 結構未變（僅單根 K 線實時跳動）：僅調用 update()，100% 絕對不會重繪視角或產生畫面飄移！
+                            try {
+                                candleSeries.update(lastC);
+                                if (volumeSeries && lastV) volumeSeries.update(lastV);
+                            } catch(e) { console.error("[Chart Error] candleSeries.update 失敗:", e); }
+                        } else {
+                            // 🎯 幣種/時區改變或全新 K 線產生：全量 setData() 並定位至當前最新時間 (舒適 80 根寬度)
+                            try {
+                                candleSeries.setData(formattedCandles);
+                                if (volumeSeries && volData.length > 0) volumeSeries.setData(volData);
+                            } catch(err) {
+                                console.error("[Chart Error] candleSeries.setData 失敗:", err);
+                            }
+
+                            if (isSymbolOrTfChanged && chart && formattedCandles.length > 0) {
+                                try {
+                                    const totalCount = formattedCandles.length;
+                                    const visibleBars = 80; // 🎯 固定顯示最適宜的近 80 根 K 線
+                                    const fromIdx = Math.max(0, totalCount - visibleBars);
+                                    const toIdx = totalCount + 5; // 🎯 右側預留 5 根空間，呼吸感極佳
+                                    chart.timeScale().setVisibleLogicalRange({
+                                        from: fromIdx,
+                                        to: toIdx
+                                    });
+                                } catch(e) {
+                                    try { chart.timeScale().scrollToRealTime(); } catch(err){}
+                                }
+                                isSymbolOrTfChanged = false;
+                            }
+
+                            lastRenderedCandlesCount = formattedCandles.length;
+                            lastCandleTime = lastC.time;
+                        }
+                    }
+                }
+
+                if (data.multi_vp) cachedMultiVp = data.multi_vp;
+                if (data.layered_scores) updateLayeredScores(data.layered_scores);
+
+                drawVpPriceLines(currentVpTf);
+
+                if (data.historical_signals) {
+                    cachedHistoricalSignals = data.historical_signals;
+                    renderChartMarkers(cachedHistoricalSignals);
+                }
+
+                renderAllCardsData(data);
+
+                // 🐛 Fix: 更新恐慕貢婪指數顯示
+                try {
+                    const fng = data.fear_and_greed;
+                    const fngEl = document.getElementById('fng-display');
+                    if (fngEl && fng && fng.value !== undefined) {
+                        const val = fng.value;
+                        const cls = fng.classification || '';
+                        let color = '#ffcc00';
+                        if (val >= 60) color = '#00ff66';
+                        else if (val <= 30) color = '#ff0055';
+                        fngEl.style.color = color;
+                        fngEl.innerText = `${val} (${cls})`;
+                    }
+                } catch(e) { console.error('[fng update error]', e); }
+
+                // 🌙 更新月相卡片
+                try {
+                    const lunar = data.trading_state && data.trading_state.lunar;
+                    if (lunar) {
+                        const eEl   = document.getElementById('lunar-emoji');
+                        const nEl   = document.getElementById('lunar-phase-name');
+                        const iEl   = document.getElementById('lunar-illum-text');
+                        const barEl = document.getElementById('lunar-illum-bar');
+                        const sEl   = document.getElementById('lunar-score-display');
+                        const nextEl= document.getElementById('lunar-next-display');
+                        const dtEl  = document.getElementById('lunar-detail-text');
+
+                        if (eEl)   eEl.innerText   = lunar.phase_emoji || '🌑';
+                        if (nEl)   nEl.innerText   = lunar.phase_name  || '--';
+                        if (iEl)   iEl.innerText   = `照亮度：${lunar.illumination}%`;
+                        if (barEl) barEl.style.width = `${lunar.illumination}%`;
+                        if (nextEl) nextEl.innerText = `${lunar.next_phase}（${lunar.days_to_next} 天後）`;
+                        if (dtEl)  dtEl.innerText   = lunar.detail || '';
+
+                        if (sEl) {
+                            const lsPts = (lunar.lunar_pts !== undefined) ? lunar.lunar_pts : Number(((lunar.lunar_score / 7.0) * 5.0).toFixed(1));
+                            const lsColor = lsPts > 0 ? '#00ff66' : (lsPts < 0 ? '#ff0055' : '#ffcc00');
+                            sEl.innerHTML = `<span style="color:${lsColor}; font-weight:bold;">${lsPts > 0 ? '+' : ''}${lsPts} 分 (10%權重)</span>`;
+                        }
+                    }
+                } catch(e) { console.error('[lunar update error]', e); }
+
+            } catch (err) {
+                if (err.name === 'AbortError' || err.message === 'Timeout') return;
+                console.error("fetchVolumeProfile 錯誤:", err);
+            }
+        }
+
+        function drawVpPriceLines(tf) {
+            if (!candleSeries) return;
+            if (vahLine) { try { candleSeries.removePriceLine(vahLine); } catch(e){} vahLine = null; }
+            if (pocLine) { try { candleSeries.removePriceLine(pocLine); } catch(e){} pocLine = null; }
+            if (valLine) { try { candleSeries.removePriceLine(valLine); } catch(e){} valLine = null; }
+
+            const vp = (cachedMultiVp && cachedMultiVp[String(tf)]) ? cachedMultiVp[String(tf)] : { vah:0, poc:0, val:0 };
+            if (vp.poc > 0) {
+                const tfLabel = {"15":"15m","60":"1h","240":"4h","D":"1D","W":"1W"}[tf] || tf;
+                vahLine = candleSeries.createPriceLine({
+                    price: vp.vah, color: '#00e5ff', lineWidth: 1,
+                    lineStyle: LightweightCharts.LineStyle.Dashed,
+                    axisLabelVisible: true, title: `VAH(${tfLabel})`
+                });
+                pocLine = candleSeries.createPriceLine({
+                    price: vp.poc, color: '#ffcc00', lineWidth: 2,
+                    lineStyle: LightweightCharts.LineStyle.Solid,
+                    axisLabelVisible: true, title: `POC(${tfLabel})`
+                });
+                valLine = candleSeries.createPriceLine({
+                    price: vp.val, color: '#ff0055', lineWidth: 1,
+                    lineStyle: LightweightCharts.LineStyle.Dashed,
+                    axisLabelVisible: true, title: `VAL(${tfLabel})`
+                });
+            }
+        }
+
+        function renderChartMarkers(signalList) {
+            if (!candleSeries) return;
+            if (!signalList || signalList.length === 0) {
+                try { candleSeries.setMarkers([]); } catch(e){}
+                return;
+            }
+
+            const chartTimeSet = globalCandleTimes || new Set();
+            const markers = [];
+
+            signalList.forEach(sig => {
+                if (sig.time) {
+                    const t = Math.floor(Number(sig.time));
+                    if (chartTimeSet.has(t)) {
+                        const isLong = sig.type === 'long';
+                        markers.push({
+                            time: t,
+                            position: isLong ? 'belowBar' : 'aboveBar',
+                            color: isLong ? '#00ff66' : '#ff0055',
+                            shape: 'circle',
+                            size: 0.2,
+                            text: isLong ? `🚀 L${sig.score || ''}` : `📉 S${sig.score || ''}`
+                        });
+                    }
+                }
+
+                // 🎯 極簡優化：移除非必要的 TP1 中間標記，僅在離場結算點繪製最終結果標記，使 K 線圖表清爽開闊
+                if (sig.exit_time && sig.exit_type) {
+                    const exitT = Math.floor(Number(sig.exit_time));
+                    if (chartTimeSet.has(exitT)) {
+                        const pnlVal = (sig.pnl_r >= 0 ? '+' : '') + `${sig.pnl_r || 0}R`;
+                        if (sig.exit_type === 'TP2') {
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'aboveBar' : 'belowBar', color: '#00ff66', shape: 'circle', size: 0.2, text: `🎯 ${pnlVal}` });
+                        } else if (sig.exit_type === 'BE' || sig.exit_type === 'TP1_BE') {
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'belowBar' : 'aboveBar', color: '#00e5ff', shape: 'circle', size: 0.2, text: `🛡️ BE` });
+                        } else if (sig.exit_type === 'SL') {
+                            markers.push({ time: exitT, position: sig.type === 'long' ? 'belowBar' : 'aboveBar', color: '#ff0055', shape: 'circle', size: 0.2, text: `🛑 -1.0R` });
+                        }
+                    }
+                }
+            });
+
+            markers.sort((a, b) => Number(a.time) - Number(b.time));
+            try { candleSeries.setMarkers(markers); } catch(e){}
+        }
+
+        function renderAllCardsData(data) {
+            if (!data) return;
+
+            // 1. Coinglass 卡片
+            try {
+                const cg = data.coinglass || {};
+                const frEl = document.getElementById("cg-fr-val");
+                const frScoreBadge = document.getElementById("cg-fr-score-badge");
+                const oiEl = document.getElementById("cg-oi-val");
+                const oiScoreBadge = document.getElementById("cg-oi-score-badge");
+                const cvdEl = document.getElementById("cg-cvd-val");
+                const cvdScoreBadge = document.getElementById("cg-cvd-score-badge");
+                const badgeEl = document.getElementById("cg-matrix-badge");
+                const descEl = document.getElementById("cg-matrix-desc");
+                const frDescEl = document.getElementById("cg-fr-desc");
+
+                if (frEl) {
+                    const fr = (cg.funding_rate_pct !== undefined) ? cg.funding_rate_pct : 0.0001;
+                    frEl.innerText = `${fr >= 0 ? '+' : ''}${Number(fr).toFixed(4)}%`;
+                    frEl.className = fr < 0 ? "metric-value val-green" : (fr > 0.03 ? "metric-value val-red" : "metric-value val-yellow");
+                }
+                const frSc = cg.fr_score || 0;
+                const oiSc = cg.oi_score || 0;
+                const cvdSc = cg.cvd_score || 0;
+                const matSc = cg.matrix_score || 0;
+
+                const frPts = Number(((frSc / 25.0) * 3.1).toFixed(1));
+                const oiPts = Number(((oiSc / 20.0) * 2.5).toFixed(1));
+                const cvdPts = Number(((cvdSc / 15.0) * 1.9).toFixed(1));
+                const matPts = Number(((matSc / 25.0) * 5.0).toFixed(1));
+                const cgTotalPts = Number((frPts + oiPts + cvdPts + matPts).toFixed(1));
+
+                if (frScoreBadge) {
+                    frScoreBadge.innerText = `${frPts >= 0 ? '+' : ''}${frPts}分`;
+                    frScoreBadge.style.color = frPts > 0 ? "#00ff66" : (frPts < 0 ? "#ff0055" : "#ffcc00");
+                }
+
+                if (oiEl) {
+                    const oi = cg.oi_change_pct || 0;
+                    oiEl.innerText = `${oi >= 0 ? '+' : ''}${Number(oi).toFixed(2)}% (12H)`;
+                    oiEl.className = oi >= 0 ? "metric-value val-green" : "metric-value val-red";
+                }
+                if (oiScoreBadge) {
+                    oiScoreBadge.innerText = `${oiPts >= 0 ? '+' : ''}${oiPts}分`;
+                    oiScoreBadge.style.color = oiPts > 0 ? "#00ff66" : (oiPts < 0 ? "#ff0055" : "#ffcc00");
+                }
+
+                if (cvdEl) {
+                    cvdEl.innerText = cg.cvd_status || "買賣動能均衡";
+                    cvdEl.className = cvdPts > 0 ? "metric-value val-green" : (cvdPts < 0 ? "metric-value val-red" : "metric-value val-yellow");
+                }
+                if (cvdScoreBadge) {
+                    cvdScoreBadge.innerText = `${cvdPts >= 0 ? '+' : ''}${cvdPts}分`;
+                    cvdScoreBadge.style.color = cvdPts > 0 ? "#00ff66" : (cvdPts < 0 ? "#ff0055" : "#ffcc00");
+                }
+
+                if (badgeEl) {
+                    const clsColor = cgTotalPts > 0 ? "#00ff66" : (cgTotalPts < 0 ? "#ff0055" : "#ffcc00");
+                    badgeEl.innerText = `${cgTotalPts >= 0 ? '+' : ''}${cgTotalPts}分 ⚡ (25%權重)`;
+                    badgeEl.style.color = clsColor;
+                    badgeEl.style.borderColor = clsColor;
+                }
+                if (descEl) {
+                    descEl.innerText = `${cg.matrix_status || '評估中'} (${matPts >= 0 ? '+' : ''}${matPts}分): ${cg.matrix_desc || '價格與持倉量矩陣分析中'}`;
+                    descEl.style.color = cg.matrix_color || "#00ff66";
+                }
+                if (frDescEl) {
+                    frDescEl.innerText = cg.fr_desc || "整合 Coinglass V3 資金費率正負、CVD 流動性與 OI 四象限量價矩陣。";
+                }
+            } catch (e) { console.error("[Card Error] Coinglass 卡片渲染異常:", e); }
+
+            // 2. EMA 卡片 (1D 10% + 4H 8% + 1H 7% = 25% 權重)
+            try {
+                const ema = data.ema || {};
+                const dailyEl = document.getElementById("ema-daily-status");
+                const h4El = document.getElementById("ema-4h-status");
+                const h1El = document.getElementById("ema-1h-status");
+                const scoreEl = document.getElementById("ema-score-text");
+
+                let dSc = 0, hSc = 0, cSc = 0;
+
+                if (dailyEl && ema.daily) {
+                    const dS = ema.daily.status || "中性";
+                    const dRaw = ema.daily.score || 0;
+                    dSc = Number(((dRaw / 20.0) * 5.0).toFixed(1));
+                    const cls = dSc > 0 ? 'val-green' : (dSc < 0 ? 'val-red' : 'val-yellow');
+                    dailyEl.innerHTML = `<span class="${cls}">${dS} (${dSc >= 0 ? '+' : ''}${dSc}分)</span>`;
+                }
+                if (h4El && ema.h4) {
+                    const hS = ema.h4.status || "中性";
+                    const hRaw = ema.h4.score || 0;
+                    hSc = Number(((hRaw / 20.0) * 4.0).toFixed(1));
+                    const cls = hSc > 0 ? 'val-green' : (hSc < 0 ? 'val-red' : 'val-yellow');
+                    h4El.innerHTML = `<span class="${cls}">${hS} (${hSc >= 0 ? '+' : ''}${hSc}分)</span>`;
+                }
+                if (h1El && (ema.current || ema["1h"])) {
+                    const em1 = ema.current || ema["1h"];
+                    const cS = em1.status || "中性";
+                    const cRaw = em1.score || 0;
+                    cSc = Number(((cRaw / 20.0) * 3.5).toFixed(1));
+                    const cls = cSc > 0 ? 'val-green' : (cSc < 0 ? 'val-red' : 'val-yellow');
+                    h1El.innerHTML = `<span class="${cls}">${cS} (${cSc >= 0 ? '+' : ''}${cSc}分)</span>`;
+                }
+                if (scoreEl) {
+                    const totalPts = Number((dSc + hSc + cSc).toFixed(1));
+                    const cls = totalPts > 0 ? 'val-green' : (totalPts < 0 ? 'val-red' : 'val-yellow');
+                    scoreEl.innerHTML = `<span class="${cls}">${totalPts >= 0 ? '+' : ''}${totalPts}分 ⚡ (25%權重)</span>`;
+                }
+            } catch (e) { console.error("[Card Error] EMA 卡片渲染異常:", e); }
+
+            // 3. VP 卡片
+            try {
+                const vpInteract = data.vp_interaction_4h || data.vp_interaction || { status: "POC 沉積區", score: 0 };
+                const interactEl = document.getElementById("card-vp-interact");
+                if (interactEl) {
+                    const rawSc = vpInteract.score || 0;
+                    const weightedPts = Number(((rawSc / 20.0) * 10.0).toFixed(1));
+                    const st = vpInteract.detail || vpInteract.status || "中性盤整";
+                    const cls = weightedPts > 0 ? 'val-green' : (weightedPts < 0 ? 'val-red' : 'val-yellow');
+                    interactEl.innerHTML = `<span class="${cls}">${st} (${weightedPts >= 0 ? '+' : ''}${weightedPts}分 ⚡ 20%權重)</span>`;
+                }
+
+                const currentTf = (typeof currentVpTf !== 'undefined') ? currentVpTf : "60";
+                const multiVp = data.multi_vp || {};
+                const vp = multiVp[String(currentTf)] || data.vp || { vah: 0, poc: 0, val: 0 };
+                const fmt = v => (v > 0) ? `$${Number(v).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2})}` : '$0.00';
+                
+                const vahEl = document.getElementById("card-vah");
+                const pocEl = document.getElementById("card-poc");
+                const valEl = document.getElementById("card-val");
+                if (vahEl) vahEl.innerText = fmt(vp.vah);
+                if (pocEl) pocEl.innerText = fmt(vp.poc);
+                if (valEl) valEl.innerText = fmt(vp.val);
+            } catch (e) { console.error("[Card Error] VP 卡片渲染異常:", e); }
+
+            // 4. RSI 背離卡片
+            try {
+                const rsiDiv = data.rsi_divergence || {};
+                const rD = rsiDiv["D"] || { type: "none", score: 0, detail: "無明顯背離" };
+                const r4 = rsiDiv["240"] || { type: "none", score: 0, detail: "無明顯背離" };
+                const r1 = rsiDiv["60"] || { type: "none", score: 0, detail: "無明顯背離" };
+
+                function formatDivHtml(r, maxPts) {
+                    const rawSc = r.score || 0;
+                    const pts = Number(((rawSc / 20.0) * maxPts).toFixed(1));
+                    const detailText = r.detail || (r.type === "bullish" ? "底背離轉折" : (r.type === "bearish" ? "頂背離風險" : "無背離"));
+                    if (r.type === "bullish") return `<span class="val-green">${detailText} (+${pts}分)</span>`;
+                    if (r.type === "bearish") return `<span class="val-red">${detailText} (${pts}分)</span>`;
+                    return `<span class="val-yellow">${detailText} (0.0分)</span>`;
+                }
+
+                const elD = document.getElementById("rsi-daily-status");
+                const el4 = document.getElementById("rsi-4h-status");
+                const el1 = document.getElementById("rsi-1h-status");
+
+                if (elD) elD.innerHTML = formatDivHtml(rD, 4.0);
+                if (el4) el4.innerHTML = formatDivHtml(r4, 3.5);
+                if (el1) el1.innerHTML = formatDivHtml(r1, 2.5);
+            } catch (e) { console.error("[Card Error] RSI 背離卡片渲染異常:", e); }
+
+            // 5. 最新持倉與開倉原因詳情卡片 (優先尋找「持倉中」訊號；若無持倉則顯示最近一筆「已平倉」結算單)
+            try {
+                if (!isUserHoveringCard && data.historical_signals && data.historical_signals.length > 0) {
+                    const openSig = data.historical_signals.find(s => s.status === 'HOLD');
+                    if (openSig) {
+                        updateEntryReasonCard(openSig);
+                    } else {
+                        updateEntryReasonCard(data.historical_signals[data.historical_signals.length - 1]);
+                    }
+                }
+            } catch (e) { console.error("[Card Error] 開倉原因詳情更新異常:", e); }
+        }
+
+        function updateEntryReasonCard(sig) {
+            const badgeEl = document.getElementById("entry-status-badge");
+            const typeTimeEl = document.getElementById("entry-type-time");
+            const priceEl = document.getElementById("entry-price-val");
+            const targetsEl = document.getElementById("entry-targets-val");
+            const reasonEl = document.getElementById("entry-reason-text");
+            const modeEl = document.getElementById("entry-mode-val");
+            const vpModeEl = document.getElementById("entry-vpmode-val");
+            const scoreEl = document.getElementById("entry-score-val");
+
+            if (!sig || !sig.price) {
+                if (badgeEl) badgeEl.innerText = "⚪ 目前無持倉";
+                if (reasonEl) reasonEl.innerText = "當前市場處於觀望狀態，等待多空共振觸發";
+                return;
+            }
+
+            const isLong = sig.type === 'long';
+            const timeStr = sig.time ? new Date(sig.time * 1000).toLocaleString('zh-TW', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false}) : 'N/A';
+
+            if (badgeEl) {
+                let statusText = "⚪ 無在場持倉";
+                let statusBg = "rgba(150,160,180,0.15)";
+                let statusColor = "#96a0b4";
+
+                if (sig.status === "HOLD") {
+                    statusText = "⏳ 當前持倉中";
+                    statusBg = "rgba(255,204,0,0.2)";
+                    statusColor = "#ffcc00";
+                } else if (sig.status === "WIN" || sig.exit_type === "TP2") {
+                    statusText = "🎯 歷史止盈 (已平倉)";
+                    statusBg = "rgba(0,255,102,0.15)";
+                    statusColor = "#00ff66";
+                } else if (sig.status === "WIN_PARTIAL" || sig.exit_type === "BE") {
+                    statusText = "🛡️ 歷史保本 (已平倉)";
+                    statusBg = "rgba(0,229,255,0.15)";
+                    statusColor = "#00e5ff";
+                } else if (sig.status === "LOSS" || sig.exit_type === "SL") {
+                    statusText = "🛑 歷史止損 (已平倉)";
+                    statusBg = "rgba(255,0,85,0.15)";
+                    statusColor = "#ff0055";
+                } else if (sig.status === "EXPIRED" || sig.exit_type === "DECAY") {
+                    statusText = "⌛ 歷史逾時 (已平倉)";
+                    statusBg = "rgba(150,160,180,0.15)";
+                    statusColor = "#96a0b4";
+                }
+
+                badgeEl.innerText = statusText;
+                badgeEl.style.background = statusBg;
+                badgeEl.style.color = statusColor;
+                badgeEl.style.borderColor = statusColor;
+            }
+
+            if (typeTimeEl) {
+                typeTimeEl.innerHTML = `<span style="color:${isLong?'var(--neon-green)':'var(--neon-red)'}; font-weight:bold;">${isLong?'🟢 做多 LONG':'🔴 做空 SHORT'}</span> (${timeStr})`;
+            }
+
+            if (priceEl) {
+                priceEl.innerText = `$${sig.price}`;
+                priceEl.style.color = isLong ? 'var(--neon-green)' : 'var(--neon-red)';
+            }
+
+            if (targetsEl) {
+                const tp1Val = sig.tp1 || sig.tp || 'N/A';
+                const tp2Val = sig.tp2 || sig.tp || 'N/A';
+                const slVal  = sig.sl || 'N/A';
+                targetsEl.innerHTML = `<span style="color:#ffcc00;">TP1:$${tp1Val}</span> | <span style="color:#00ff66;">TP2:$${tp2Val}</span> | <span style="color:#ff0055;">SL:$${slVal}</span>`;
+            }
+
+            if (reasonEl) {
+                const rawReason = sig.reason || "策略多因子指標觸發";
+                reasonEl.innerText = rawReason.split('+').join('  •  ');
+            }
+
+            if (modeEl) modeEl.innerText = sig.mode || "TREND";
+            if (vpModeEl) vpModeEl.innerText = sig.vp_mode || "ATR倍數";
+            if (scoreEl) {
+                const scoreNum = sig.score || 0;
+                scoreEl.innerText = `${scoreNum} ⚡`;
+                scoreEl.style.color = (scoreNum >= 50) ? 'var(--neon-green)' : 'var(--neon-red)';
+            }
+        }
+
+        function updateLayeredScores(ls) {
+            if (!ls) return;
+            const total = ls.total || 0;
+
+            let mainHex = '#ffffff';
+            let zoneLabel = '';
+            let activeCellsCount = Math.floor(total / 20);
+            if (total > 0 && activeCellsCount === 0) activeCellsCount = 1;
+            if (activeCellsCount > 5) activeCellsCount = 5;
+
+            if (total >= 80) {
+                mainHex = '#00ff66';
+                zoneLabel = '🟢 強勢多頭 (≥80)';
+            } else if (total >= 60) {
+                mainHex = '#00e5ff';
+                zoneLabel = '🔷 偏多格局 (60~79)';
+            } else if (total >= 40) {
+                mainHex = '#ffffff';
+                zoneLabel = '⚪ 中性震盪 (40~59)';
+            } else if (total >= 20) {
+                mainHex = '#ffcc00';
+                zoneLabel = '🟡 偏空格局 (20~39)';
+            } else {
+                mainHex = '#ff0055';
+                zoneLabel = '🔴 強勢空頭 (<20)';
+            }
+
+            const totalScoreEl = document.getElementById('total-score-val');
+            if (totalScoreEl) {
+                totalScoreEl.style.color = mainHex;
+                totalScoreEl.innerHTML = `${total}<span style="font-size: 12px; color: var(--text-dim); font-weight: normal;">/100</span>`;
+            }
+
+            const vBatt = document.getElementById('battery-cells');
+            if (vBatt) {
+                vBatt.style.borderColor = mainHex;
+                vBatt.style.boxShadow = `0 0 14px ${mainHex}70`;
+            }
+
+            const cells = document.querySelectorAll('#battery-cells .battery-cell');
+            cells.forEach((cell, index) => {
+                if (index < activeCellsCount) {
+                    cell.style.background = mainHex;
+                    cell.style.boxShadow = `0 0 8px ${mainHex}`;
+                } else {
+                    cell.style.background = '#141a21';
+                    cell.style.boxShadow = 'none';
+                }
+            });
+
+            const batteryLevelEl = document.getElementById('battery-level-text');
+            if (batteryLevelEl) batteryLevelEl.innerText = `${total}% · 亮起 ${activeCellsCount} 格`;
+
+            const battStatusEl = document.getElementById('battery-status-text');
+            if (battStatusEl) {
+                battStatusEl.style.color = mainHex;
+                battStatusEl.innerText = zoneLabel;
+            }
+
+            const m1d = document.getElementById("matrix-1d-status");
+            const m4h = document.getElementById("matrix-4h-status");
+            const m1h = document.getElementById("matrix-1h-status");
+            const mRes = document.getElementById("matrix-final-result");
+
+            if (m1d) m1d.innerHTML = (ls.bias?.score > 0) ? '<span class="val-green">🟢 戰略多頭</span>' : ((ls.bias?.score < 0) ? '<span class="val-red">🔴 戰略空頭</span>' : '<span class="val-yellow">⚪ 中性盤整</span>');
+            if (m4h) m4h.innerHTML = (ls.structure?.score > 0) ? '<span class="val-green">🟢 結構看多</span>' : ((ls.structure?.score < 0) ? '<span class="val-red">🔴 結構看空</span>' : '<span class="val-yellow">🟡 POC沉積區</span>');
+            if (m1h) {
+                const entrySc = ls.entry_score || 0;
+                if (ls.mode && ls.mode.includes("BUY")) {
+                    m1h.innerHTML = '<span class="val-green">🟢 BUY_LONG 箭頭發射</span>';
+                } else if (ls.mode && ls.mode.includes("SELL")) {
+                    m1h.innerHTML = '<span class="val-red">🔴 SELL_SHORT 箭頭發射</span>';
+                } else if (entrySc > 0 || (ls.raw !== undefined && ls.raw > 5)) {
+                    m1h.innerHTML = '<span class="val-green">🟢 站上POC / 偏多進攻</span>';
+                } else if (entrySc < 0 || (ls.raw !== undefined && ls.raw < -5)) {
+                    m1h.innerHTML = '<span class="val-red">🔴 壓制於POC / 偏空進攻</span>';
+                } else {
+                    m1h.innerHTML = '<span class="val-yellow">⚪ POC邊界盤整中</span>';
+                }
+            }
+            if (mRes) {
+                if (total >= 68) mRes.innerHTML = '<span class="val-green">🟢 100% 三星共振做多</span>';
+                else if (total <= 32) mRes.innerHTML = '<span class="val-red">🔴 100% 三星共振做空</span>';
+                else mRes.innerHTML = '<span class="val-yellow">🟡 時間框架分歧 (等待共振)</span>';
+            }
+        }
+
+        function switchVpTf(tf, btn) {
+            // 🎯 點擊 VP 卡片按鈕時，同步切換主圖表時區（主圖表與卡片 2-way 完全連動，圖表為主導）
+            changeInterval(tf);
+        }
+
+        async function runBacktestUI() {
+            const btn = document.getElementById('run-backtest-btn');
+            const badge = document.getElementById('backtest-symbol-badge');
+            const body = document.getElementById('backtest-signals-body');
+            const sym = currentSymbol.replace("BINANCE:", "");
+
+            if (badge) badge.innerText = sym;
+            if (btn) { btn.disabled = true; btn.innerText = "🔄 回測計算中..."; }
+            if (body) body.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--neon-blue); padding: 15px;">⏳ 正在計算 ${sym} 近 90 天對稱多空開倉訊號...</td></tr>`;
+
+            try {
+                const res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&days=90&long_th=72&short_th=28`);
+                const data = await res.json();
+
+                if (data.error) { alert(data.error); return; }
+
+                document.getElementById('bt-winrate-val').innerText = `${data.win_rate}%`;
+                document.getElementById('bt-winrate-detail').innerText = `${data.wins}勝 / ${data.losses}負 (總 ${data.closed_trades} 筆)`;
+                document.getElementById('bt-pnl-val').innerText = `${data.net_pnl_r > 0 ? '+' : ''}${data.net_pnl_r} R`;
+                document.getElementById('bt-pf-val').innerText = `獲利因子 PF: ${data.profit_factor}`;
+                document.getElementById('bt-long-val').innerText = `${data.long_win_rate}%`;
+                document.getElementById('bt-long-detail').innerText = `${data.long_wins}/${data.long_total} 筆`;
+                document.getElementById('bt-short-val').innerText = `${data.short_win_rate}%`;
+                document.getElementById('bt-short-detail').innerText = `${data.short_wins}/${data.short_total} 筆`;
+
+                if (data.signals) {
+                    renderChartMarkers(data.signals);
+                }
+
+                // 改動 7：顯示 Coinglass 警告與分數分布
+                if (body) {
+                    // 警告橫幅
+                    const noteHtml = data.note ? `
+                        <tr>
+                            <td colspan="6" style="padding: 8px 10px; background: rgba(255,204,0,0.08); border: 1px solid rgba(255,204,0,0.35); border-radius: 3px;">
+                                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                                    <span style="color:#ffcc00; font-weight:bold; font-size:12px;">${data.note}</span>
+                                    ${data.score_avg !== undefined ? `<span style="color:var(--text-dim); font-size:11.5px; margin-left:auto;">回測訊號均分：<b style="color:var(--neon-blue);">${data.score_avg}</b></span>` : ''}
+                                </div>
+                            </td>
+                        </tr>` : '';
+
+                    if (!data.signals || data.signals.length === 0) {
+                        body.innerHTML = noteHtml + `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 15px;">近 90 天未達到開倉門檻，無交易訊號</td></tr>`;
+                    } else {
+                        let html = noteHtml;
+                        data.signals.forEach(sig => {
+                            const isLong = sig.type === "long";
+                            const typeBadge = isLong ? `<span class="buy" style="font-weight:bold;">▲ 做多 LONG</span>` : `<span class="sell" style="font-weight:bold;">▼ 做空 SHORT</span>`;
+                            const dateStr = new Date(sig.time * 1000).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+                            let resultBadge = `<b style="color:#ffcc00;">⏳ 在場持倉中</b>`;
+                            if (sig.exit_type === "AI_EXIT") {
+                                const isWin = (sig.pnl_r || 0) > 0;
+                                const badgeColor = isWin ? 'var(--neon-green)' : 'var(--neon-red)';
+                                resultBadge = `<b style="color:${badgeColor};">⚡ AI結構離場 (${sig.pnl_r >= 0 ? '+' : ''}${sig.pnl_r || 0}R)</b>`;
+                            } else if (sig.status === "WIN" || sig.exit_type === "TP2") {
+                                resultBadge = `<b class="buy">★ 止盈 TP2 (+${sig.pnl_r || 0}R)</b>`;
+                            } else if (sig.status === "WIN_PARTIAL" || sig.exit_type === "BE") {
+                                resultBadge = `<b style="color:var(--neon-blue);">★ 鎖利 BE (+${sig.pnl_r || 0}R)</b>`;
+                            } else if (sig.status === "LOSS" || sig.exit_type === "SL") {
+                                resultBadge = `<b class="sell">❌ 止損 SL (${sig.pnl_r || -1.1}R)</b>`;
+                            } else if (sig.status === "EXPIRED" || sig.exit_type === "DECAY") {
+                                resultBadge = `<b style="color:#96a0b4;">⌛ 逾時平倉 (${sig.pnl_r >= 0 ? '+' : ''}${sig.pnl_r || 0}R)</b>`;
+                            }
+                            // 多空標籤顏色統一（多單 L 用綠、空單 S 用紅）
+                            const scoreColor = isLong ? 'var(--neon-green)' : 'var(--neon-red)';
+                            const scoreLabel = isLong ? `L${sig.score}` : `S${sig.score}`;
+
+                            html += `
+                                <tr>
+                                    <td>${typeBadge}</td>
+                                    <td style="font-family:monospace; color:var(--text-muted); font-size:12px;">${dateStr}</td>
+                                    <td style="font-family:monospace; font-weight:bold; font-size:12.5px;">$${sig.price}</td>
+                                    <td style="font-family:monospace; font-size:12px;"><span class="sell">SL: $${sig.sl}</span> | <span class="buy">TP: $${sig.tp}</span></td>
+                                    <td><span style="color:${scoreColor}; font-weight:bold; font-size:12px;">${scoreLabel}</span> <span style="font-size:11.5px; color:var(--text-dim);">(${sig.mode || 'TREND'})</span></td>
+                                    <td style="font-size:12px;">${resultBadge}</td>
+                                </tr>
+                            `;
+                        });
+                        body.innerHTML = html;
+                    }
+                }
+
+            } catch (err) {
+                console.error("runBacktestUI 錯誤:", err);
+            } finally {
+                if (btn) { btn.disabled = false; btn.innerText = "🚀 執行 90 天歷史回測"; }
+            }
+        }
+
+        function addLog(msg) {
+            const container = document.getElementById("log-container");
+            if (!container) return;
+            const timeStr = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+            const div = document.createElement("div");
+            div.innerHTML = `<span style="color: var(--text-dim);">[${timeStr}]</span> ${msg}`;
+            container.appendChild(div);
+            container.scrollTop = container.scrollHeight;
+        }
+    </script>
+</body>
+</html>

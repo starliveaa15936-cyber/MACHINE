@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.pyc
+.Python
+*.egg
+*.egg-info/
+dist/
+build/
+eggs/
+.eggs/
+*.so
+.env
+.venv
+env/
+venv/
+
+# Secrets / Environment Variables
+.env
+.env.local
+.env.*.local
+*.env
+
+# Temp / Editor files
+.claude/
+temp_*.js
+temp_*.py
+*.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Logs
+*.log
+
+# Docker volumes / runtime data
+*.sqlite
+*.db
+
+# OS
+desktop.ini
