@@ -245,23 +245,25 @@ def generate_historical_signals(
                     exit_found, exit_bar_idx = True, k
                     break
 
-            # 盤整消耗逾時放寬至 24 小時，且多空失敗回落門檻完全對稱 (0.15R)
+            # 盤整消耗逾時：滿 24 小時且「當下仍困在未突破區 (< 0.40R)」才允許觸發，絕不砍殺已成功突破獲利的單
             if not hit_tp1 and bars_held >= 24:
-                vol_held_avg = float(df["volume"].iloc[i + 1:k + 1].mean())
-                vol_entry = float(df["volume"].iloc[i])
-                if is_long:
-                    is_decay = (float(df["high"].iloc[i + 1:k + 1].max()) < entry_price + sl_dist * 0.5) and (vol_held_avg < vol_entry * 0.85)
-                    fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["high"].iloc[idx_s]) >= entry_price + sl_dist * 0.3 and float(df["close"].iloc[idx_s]) <= entry_price + sl_dist * 0.15)
-                else:
-                    is_decay = (float(df["low"].iloc[i + 1:k + 1].min()) > entry_price - sl_dist * 0.5) and (vol_held_avg < vol_entry * 0.85)
-                    fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["low"].iloc[idx_s]) <= entry_price - sl_dist * 0.3 and float(df["close"].iloc[idx_s]) >= entry_price - sl_dist * 0.15)
+                exit_p_now = float(df["close"].iloc[k])
+                curr_r_now = ((exit_p_now - entry_price) if is_long else (entry_price - exit_p_now)) / sl_dist if sl_dist > 0 else 0.0
+                if -0.75 < curr_r_now < 0.40:
+                    vol_held_avg = float(df["volume"].iloc[i + 1:k + 1].mean())
+                    vol_entry = float(df["volume"].iloc[i])
+                    if is_long:
+                        is_decay = (float(df["high"].iloc[i + 1:k + 1].max()) < entry_price + sl_dist * 0.5) and (vol_held_avg < vol_entry * 0.85)
+                        fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["high"].iloc[idx_s]) >= entry_price + sl_dist * 0.3 and float(df["close"].iloc[idx_s]) <= entry_price + sl_dist * 0.15)
+                    else:
+                        is_decay = (float(df["low"].iloc[i + 1:k + 1].min()) > entry_price - sl_dist * 0.5) and (vol_held_avg < vol_entry * 0.85)
+                        fails = sum(1 for idx_s in range(i + 1, k + 1) if float(df["low"].iloc[idx_s]) <= entry_price - sl_dist * 0.3 and float(df["close"].iloc[idx_s]) >= entry_price - sl_dist * 0.15)
 
-                if is_decay or fails >= 2:
-                    exit_p = float(df["close"].iloc[k])
-                    decay_pnl = round((((exit_p - entry_price) if is_long else (entry_price - exit_p)) / sl_dist) - FEE_FRICTION_R, 2) if sl_dist > 0 else 0.0
-                    sig_obj.update({"exit_type": "DECAY", "exit_time": t_k, "exit_price": round_price(exit_p), "status": "EXPIRED", "pnl_r": decay_pnl})
-                    exit_found, exit_bar_idx = True, k
-                    break
+                    if is_decay or fails >= 2:
+                        decay_pnl = round(curr_r_now - FEE_FRICTION_R, 2)
+                        sig_obj.update({"exit_type": "DECAY", "exit_time": t_k, "exit_price": round_price(exit_p_now), "status": "EXPIRED", "pnl_r": decay_pnl})
+                        exit_found, exit_bar_idx = True, k
+                        break
 
         if not exit_found:
             sig_obj["status"] = "WIN_PARTIAL" if hit_tp1 else "HOLD"
